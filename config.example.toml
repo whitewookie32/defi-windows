@@ -1,0 +1,95 @@
+# Defi for Windows: copy to %APPDATA%\defi\config.toml and keep only what you change.
+# Mirrors the original's config.example.toml. `cmd` means the Windows key.
+
+mod = "ctrl+alt"
+
+[input]
+focus_follows_mouse = true
+mouse_follows_focus = true
+# cycle_wheel = true               # wheel + modifier cycles the windows under the pointer
+# cycle_wheel_modifier = "mod"     # or "alt", "cmd", "ctrl+shift", ...
+
+[layout]
+gaps = 4
+# default_column_width = 0.80
+# preset_column_widths = [0.33, 0.50, 0.66, 0.80]
+# preset_window_heights = [0.33, 0.50, 0.66]
+# center_focused_column = "never"   # "never", "always", "on-overflow"
+# always_center_single_column = false
+# fill_single_window = true        # a lone window fills the screen until a second opens
+# reserved_top = 0
+# reserved_bottom = 0
+# contain_to_monitor = true        # keep each monitor's windows off its neighbours
+
+[animation]
+enabled = true
+stiffness = 800
+damping_ratio = 0.9
+
+[workspaces]
+names = ["dev", "web", "dev-secondary", "tools"]
+default = "dev"
+
+[keys]
+"mod-d" = "diagnostic-mark"
+# Windows additions, unbound by default:
+# "mod-p" = "toggle-pause"
+# "mod-shift-q" = "quit"
+
+# Dev
+
+[[rules]]
+app_id = "devenv.exe"          # Visual Studio
+workspace = "dev"
+follow_focus = true
+
+[[rules]]
+app_id = "Code.exe"            # VS Code
+workspace = "dev"
+follow_focus = true
+
+[[rules]]
+app_id = "Zed.exe"
+workspace = "dev"
+follow_focus = true
+
+# Web
+
+[[rules]]
+app_id = "msedge.exe"
+workspace = "web"
+follow_focus = true
+
+[[rules]]
+app_id = "firefox.exe"
+workspace = "web"
+follow_focus = true
+
+[[rules]]
+app_id = "slack.exe"
+workspace = "web"
+follow_focus = true
+
+[[rules]]
+app_id = "Obsidian.exe"
+workspace = "web"
+follow_focus = true
+
+# Dev Secondary
+
+[[rules]]
+app_id = "WindowsTerminal.exe"
+workspace = "dev-secondary"
+follow_focus = true
+
+# Tools
+
+[[rules]]
+app_id = "Fiddler.exe"
+workspace = "tools"
+follow_focus = true
+
+# Float a picture-in-picture window, matched by title.
+[[rules]]
+title = "Picture-in-picture"
+window = "force-floating"

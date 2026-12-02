@@ -1,0 +1,60 @@
+[package]
+name = "defi-win"
+version = "0.1.0"
+edition = "2021"
+description = "A Niri-inspired scrollable-tiling window manager for Windows 10/11, ported from Defi for macOS"
+license = "MIT"
+readme = "README.md"
+
+[[bin]]
+name = "defi"
+path = "src/main.rs"
+
+[lib]
+name = "defi"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
+regex = "1"
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[workspace]
+members = [".", "settings-ui"]
+
+# Rune patches these crates for itself, and a dependency's [patch] does not reach the
+# workspace that builds it, so the settings window repeats them here.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "c7896b0f80054c22f44e42c0cdb0d3f1681ac924" }
