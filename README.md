@@ -234,6 +234,11 @@ windows, menus, tooltips, splash screens, the taskbar and other shell surfaces a
 left alone. Use `[[rules]] window = "force-tiled"` or `"force-floating"` when a
 window is placed wrong.
 
+Defi keeps Windows security prompts such as SmartScreen outside the tiled layout
+and gives them priority as they open on the desktop. Foreground dialogs keep focus
+when Defi rearranges windows or the pointer rests over a tile. Windows handles
+elevation prompts on its secure desktop.
+
 ### Limits
 
 - Windows of elevated (administrator) programs can only be moved when Defi itself

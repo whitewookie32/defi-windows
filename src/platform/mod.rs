@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::anim::{AnimatedRect, Motion, Spring};
-use crate::classify::{classify, Classification};
+use crate::classify::{classify, is_system_prompt, Classification, WS_EX_NOACTIVATE};
 use crate::commands::Command;
 use crate::config::Config;
 use crate::geometry::Rect;
@@ -559,11 +559,20 @@ impl App {
     fn describe(&self, id: WindowId, focused: bool, at_startup: bool) -> Option<NewWindow> {
         let window = win::hwnd(id);
         let traits = win::traits(window);
+        if !traits.visible_top_level() || traits.own {
+            return None;
+        }
+        let app_id = win::app_id(window);
+        if is_system_prompt(&app_id) {
+            if !at_startup && traits.ex_style & WS_EX_NOACTIVATE == 0 {
+                win::raise_prompt(window);
+            }
+            return None;
+        }
         let classification = classify(&traits);
         if classification == Classification::Ignore {
             return None;
         }
-        let app_id = win::app_id(window);
         // Skipped windows still reach the state, where a force-tiled rule may claim them.
         let decision = self.state.config.decision(&app_id, &traits.title, &traits.class);
         let classification = crate::classify::with_rule(classification, decision.floating, decision.force_tiling);
@@ -593,6 +602,10 @@ impl App {
         let managed = self.state.windows.contains_key(&id);
         match event {
             EVENT_SYSTEM_FOREGROUND => {
+                // Events are queued. A dialog may already be in front by the time we get here.
+                if win::foreground() != Some(id) {
+                    return;
+                }
                 if managed {
                     let recently_closed = self.last_close.is_some_and(|t| t.elapsed() < CLOSE_FOCUS_GRACE);
                     let elsewhere = self.state.locate(id).is_some_and(|(mi, wi)| !self.state.is_active(mi, wi));
@@ -667,10 +680,7 @@ impl App {
             self.relayout(true);
         }
         if let Some(window) = effects.focus {
-            if win::foreground() != Some(window) {
-                win::focus(window);
-            }
-            if effects.warp_pointer {
+            if win::focus(window) && effects.warp_pointer {
                 if let Some(frame) = self.animator.targets.get(&window) {
                     let inside = win::cursor().is_some_and(|(x, y)| frame.contains_point(x as f64, y as f64));
                     if !inside {
@@ -879,8 +889,11 @@ impl App {
         let delay = Duration::from_millis(self.state.config.input.focus_follows_mouse_delay_ms as u64);
         match self.hover {
             Some((hovered, since)) if hovered == window => {
-                if since.elapsed() >= delay && self.state.pointer_focus_allowed(window) && win::foreground() != Some(window) {
-                    win::focus(window);
+                if since.elapsed() >= delay
+                    && self.state.pointer_focus_allowed(window)
+                    && win::foreground() != Some(window)
+                    && win::focus(window)
+                {
                     let effects = self.state.window_focused(window);
                     self.apply(effects);
                 }

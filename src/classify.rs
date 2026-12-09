@@ -54,6 +54,23 @@ pub struct WindowTraits {
     pub own: bool,
 }
 
+impl WindowTraits {
+    pub fn visible_top_level(&self) -> bool {
+        self.visible && !self.cloaked && !self.minimized && self.style & WS_CHILD == 0
+    }
+}
+
+pub fn is_dialog(class: &str, ex_style: u32) -> bool {
+    DIALOG_CLASSES.contains(&class) || ex_style & WS_EX_DLGMODALFRAME != 0
+}
+
+/// Security prompts are presented independently of Defi workspaces.
+pub fn is_system_prompt(app_id: &str) -> bool {
+    ["consent.exe", "smartscreen.exe", "credentialuibroker.exe"]
+        .iter()
+        .any(|name| app_id.eq_ignore_ascii_case(name))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Classification {
     /// Never managed: hidden, child, shell, or our own windows.
@@ -66,13 +83,7 @@ pub enum Classification {
 }
 
 pub fn classify(traits: &WindowTraits) -> Classification {
-    if !traits.visible
-        || traits.cloaked
-        || traits.minimized
-        || traits.own
-        || traits.style & WS_CHILD != 0
-        || SHELL_CLASSES.contains(&traits.class.as_str())
-    {
+    if !traits.visible_top_level() || traits.own || SHELL_CLASSES.contains(&traits.class.as_str()) {
         return Classification::Ignore;
     }
     let is_app_window = traits.ex_style & WS_EX_APPWINDOW != 0;
@@ -95,8 +106,7 @@ pub fn classify(traits: &WindowTraits) -> Classification {
         return Classification::Skip;
     }
     if traits.has_owner
-        || DIALOG_CLASSES.contains(&traits.class.as_str())
-        || traits.ex_style & WS_EX_DLGMODALFRAME != 0
+        || is_dialog(&traits.class, traits.ex_style)
         || traits.ex_style & WS_EX_TOPMOST != 0
         || !resizable
     {

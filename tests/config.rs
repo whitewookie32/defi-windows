@@ -189,6 +189,22 @@ fn ordinary_app_windows_tile() {
 }
 
 #[test]
+fn system_prompt_executables_are_recognized_case_insensitively() {
+    assert!(is_system_prompt("consent.exe"));
+    assert!(is_system_prompt("SmartScreen.EXE"));
+    assert!(is_system_prompt("CredentialUIBroker.exe"));
+    assert!(!is_system_prompt("explorer.exe"));
+    assert!(!is_system_prompt("other-smartscreen.exe"));
+}
+
+#[test]
+fn foreground_dialogs_are_distinct_from_other_floating_windows() {
+    assert!(is_dialog("#32770", 0));
+    assert!(is_dialog("CustomDialog", WS_EX_DLGMODALFRAME));
+    assert!(!is_dialog("VideoPopup", WS_EX_TOPMOST));
+}
+
+#[test]
 fn popups_tool_windows_and_dialogs_are_not_tiled() {
     let tool = WindowTraits { ex_style: WS_EX_TOOLWINDOW, ..app_window() };
     assert_eq!(classify(&tool), Classification::Skip);

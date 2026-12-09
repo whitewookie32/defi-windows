@@ -13,10 +13,12 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, MOUSE_EVENT_FLAGS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::classify::WindowTraits;
+use crate::classify::{is_dialog, is_system_prompt, WindowTraits};
 use crate::geometry::Rect;
 use crate::layout::WindowId;
 use crate::state::MonitorInfo;
@@ -145,7 +147,22 @@ pub fn is_maximized(window: HWND) -> bool {
 
 pub fn restore(window: HWND) {
     unsafe {
-        let _ = ShowWindow(window, SW_RESTORE);
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// Raise a prompt in its normal stacking band without moving, resizing or activating it.
+pub fn raise_prompt(window: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+        );
     }
 }
 
@@ -154,23 +171,41 @@ pub fn foreground() -> Option<WindowId> {
     (!window.is_invalid()).then(|| id(window))
 }
 
+fn is_prompt(window: WindowId) -> bool {
+    let window = hwnd(window);
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    is_dialog(&class_name(window), ex_style)
+        || owner(window).is_some_and(|owner| unsafe { !IsWindowEnabled(owner).as_bool() })
+        || is_system_prompt(&app_id(window))
+}
+
 /// Gives a window keyboard focus. Windows only lets the process that received the last
 /// input do so, so a no-op mouse input is sent first when the plain call is refused.
-pub fn focus(window: WindowId) {
+pub fn focus(window: WindowId) -> bool {
+    let current = foreground();
+    if current == Some(window) {
+        return true;
+    }
+    if current.is_some_and(is_prompt) {
+        return false;
+    }
     let target = hwnd(window);
     unsafe {
         if IsIconic(target).as_bool() {
-            let _ = ShowWindow(target, SW_RESTORE);
+            restore(target);
         }
         if SetForegroundWindow(target).as_bool() {
-            return;
+            return true;
+        }
+        if foreground().is_some_and(is_prompt) {
+            return false;
         }
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSE_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } },
         };
         SendInput(&[input], size_of::<INPUT>() as i32);
-        let _ = SetForegroundWindow(target);
+        SetForegroundWindow(target).as_bool()
     }
 }
 
