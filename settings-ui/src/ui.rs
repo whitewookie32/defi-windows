@@ -209,6 +209,7 @@ fn control(s: &App, k: &Kit, i: usize, field: &Field) -> El {
             let placeholder = match field.kind {
                 Kind::Suggest(options) => options.first().copied().unwrap_or(""),
                 Kind::Numbers => "0.33, 0.5, 0.67",
+                Kind::Names if field.key == "floating_apps" => "Raycast.exe, Skry.exe, Scry.exe, Taskmgr.exe",
                 Kind::Names => "main, web, chat",
                 _ => "",
             };

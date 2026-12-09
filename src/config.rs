@@ -190,8 +190,8 @@ pub struct WorkspacesConfig {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Rule {
-    /// Executable name (`Code.exe` or `code`), case-insensitive; exact and suffix
-    /// matches in either direction pass.
+    /// Executable name (`Code.exe` or `code`), case-insensitive; full-path app IDs may
+    /// match a configured executable suffix.
     pub app_id: Option<String>,
     pub title: Option<String>,
     pub title_regex: Option<String>,
@@ -215,6 +215,8 @@ pub struct RuleDecision {
     pub open_focused: Option<bool>,
     pub floating: bool,
     pub force_tiling: bool,
+    /// The final matching explicit `window` rule: true forces floating, false forces tiled.
+    pub window_override: Option<bool>,
     pub intrinsic_size: bool,
     pub initial_column_width: Option<f64>,
     pub include_initial_width_in_cycle: bool,
@@ -227,6 +229,7 @@ struct RawConfig {
     mod_value: Option<String>,
     show_cheatsheet_on_modifier_hold: Option<bool>,
     disabled_keys: Vec<String>,
+    floating_apps: Option<Vec<String>>,
     keys: BTreeMap<String, String>,
     input: InputConfig,
     layout: LayoutConfig,
@@ -253,6 +256,8 @@ pub struct Config {
     pub mod_value: String,
     pub show_cheatsheet_on_modifier_hold: bool,
     pub disabled_keys: Vec<String>,
+    /// Executable names that should start as floating windows.
+    pub floating_apps: Vec<String>,
     pub input: InputConfig,
     pub layout: LayoutConfig,
     pub animation: AnimationConfig,
@@ -304,6 +309,7 @@ impl Config {
             mod_value,
             show_cheatsheet_on_modifier_hold: raw.show_cheatsheet_on_modifier_hold.unwrap_or(true),
             disabled_keys: raw.disabled_keys,
+            floating_apps: raw.floating_apps.unwrap_or_else(default_floating_apps),
             input: raw.input,
             layout: raw.layout,
             animation: raw.animation,
@@ -491,6 +497,9 @@ impl Config {
             if rule.app_id.is_none() && rule.title.is_none() && rule.title_regex.is_none() && rule.role.is_none() {
                 return Err("a rule needs at least one of app_id, title, title_regex, or role".into());
             }
+            if rule.app_id.as_ref().is_some_and(|app_id| app_id.trim().is_empty()) {
+                return invalid("rules.app_id");
+            }
             if rule.initial_column_width.is_some_and(|w| !(0.05..=1.0).contains(&w)) {
                 return invalid("rules.initial_column_width");
             }
@@ -566,7 +575,9 @@ impl Config {
     /// the last `window`, `initial_column_width` and set `open_focused` win, and booleans
     /// combine with OR.
     pub fn decision(&self, app_id: &str, title: &str, role: &str) -> RuleDecision {
-        let mut result = RuleDecision::default();
+        // App defaults are the baseline. A matching explicit `window` rule below
+        // overrides this, with the last matching rule retaining the existing behavior.
+        let mut result = RuleDecision { floating: self.is_floating_app(app_id), ..RuleDecision::default() };
         for (rule, expression) in self.rules.iter().zip(&self.rule_expressions) {
             if !rule_matches(rule, expression.as_ref(), app_id, title, role) {
                 continue;
@@ -589,21 +600,42 @@ impl Config {
             if let Some(window) = &rule.window {
                 result.floating = window == "force-floating";
                 result.force_tiling = window == "force-tiled";
+                result.window_override = Some(result.floating);
             }
             result.intrinsic_size |= rule.intrinsic_size;
             result.include_initial_width_in_cycle |= rule.include_initial_width_in_cycle;
         }
         result
     }
+
+    /// Whether `app_id` is configured as a default floating app. App IDs are executable
+    /// names on Windows; compare case-insensitively and accept a full path from callers.
+    pub fn is_floating_app(&self, app_id: &str) -> bool {
+        let actual = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
+        !actual.is_empty()
+            && self.floating_apps.iter().any(|name| {
+                let configured = name.rsplit(['\\', '/']).next().unwrap_or(name);
+                !configured.is_empty() && configured.eq_ignore_ascii_case(actual)
+            })
+    }
+}
+
+fn default_floating_apps() -> Vec<String> {
+    ["Raycast.exe", "Skry.exe", "Scry.exe", "Taskmgr.exe"].into_iter().map(str::to_string).collect()
 }
 
 fn rule_matches(rule: &Rule, expression: Option<&Regex>, app_id: &str, title: &str, role: &str) -> bool {
     if let Some(candidate) = &rule.app_id {
         let candidate = candidate.to_lowercase();
         let actual = app_id.to_lowercase();
+        // Protected processes may not expose their executable name. Do not let an
+        // empty result match a rule through suffix handling.
+        if actual.trim().is_empty() {
+            return false;
+        }
         let trimmed = |s: &str| s.strip_suffix(".exe").unwrap_or(s).to_string();
         let (candidate_bare, actual_bare) = (trimmed(&candidate), trimmed(&actual));
-        let matches = |a: &str, c: &str| a == c || a.ends_with(c) || c.ends_with(a);
+        let matches = |a: &str, c: &str| a == c || a.ends_with(c);
         if !(matches(&actual, &candidate) || matches(&actual_bare, &candidate_bare)) {
             return false;
         }

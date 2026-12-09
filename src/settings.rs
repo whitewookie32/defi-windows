@@ -61,6 +61,7 @@ const MODIFIERS: &[&str] = &["ctrl+alt", "alt", "cmd", "ctrl+shift", "cmd+alt", 
 
 pub const FIELDS: &[Field] = &[
     field("General", "", "mod", "Modifier keys (mod)", "Held for every Defi shortcut that says mod, e.g. ctrl+alt.", Kind::Suggest(MODIFIERS)),
+    field("General", "", "floating_apps", "Floating apps", "Executable names that always open as floating windows, comma-separated.", Kind::Names),
     field("Layout", "layout", "fill_single_window", "A lone window fills the screen", "With one window on a desktop it takes the full width; a second window splits it again.", Kind::Toggle),
     field("Layout", "layout", "default_column_width", "New window width (0.05 to 1)", "Width of a new window as a share of the screen.", Kind::Number),
     field("Layout", "layout", "preset_column_widths", "Width presets", "Widths the resize shortcut steps through, comma-separated.", Kind::Numbers),
@@ -109,6 +110,7 @@ fn value(config: &Config, source: &str, field: &Field) -> String {
     let (layout, input, animation) = (&config.layout, &config.input, &config.animation);
     match (field.section, field.key) {
         ("", "mod") => config.mod_value.clone(),
+        ("", "floating_apps") => config.floating_apps.join(", "),
         ("layout", "fill_single_window") => flag(layout.fill_single_window),
         ("layout", "default_column_width") => number(layout.default_column_width),
         ("layout", "preset_column_widths") => numbers(&layout.preset_column_widths),

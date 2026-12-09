@@ -23,6 +23,46 @@ fn defaults_match_the_original() {
     assert_eq!(settings.center_focused_column, CenterFocusedColumn::Never);
     assert_eq!(config.animation.stiffness, 800.0);
     assert_eq!(config.animation.damping_ratio, 0.9);
+    assert_eq!(
+        config.floating_apps,
+        vec!["Raycast.exe".to_string(), "Skry.exe".to_string(), "Scry.exe".to_string(), "Taskmgr.exe".to_string()]
+    );
+}
+
+#[test]
+fn configured_floating_apps_are_case_insensitive_and_force_tiled_rules_win() {
+    let defaults = Config::default();
+    assert!(defaults.is_floating_app("Raycast.exe"));
+    assert!(defaults.is_floating_app("C:\\Tools\\TASKMGR.EXE"));
+    assert!(!defaults.is_floating_app("notaskmgr.exe"));
+    assert!(defaults.decision("Raycast.exe", "", "").floating);
+
+    let config = Config::parse(
+        r#"[[rules]]
+app_id = "Raycast.exe"
+window = "force-tiled"
+"#,
+    )
+    .unwrap();
+    let decision = config.decision("Raycast.exe", "", "");
+    assert!(!decision.floating);
+    assert!(decision.force_tiling);
+}
+
+#[test]
+fn app_id_rules_reject_empty_and_short_suffix_matches() {
+    let config = Config::parse(
+        r#"[workspaces]
+names = ["dev"]
+[[rules]]
+app_id = "MyRay.exe"
+workspace = "dev"
+"#,
+    )
+    .unwrap();
+    assert_eq!(config.decision("", "", "").workspace, None);
+    assert_eq!(config.decision("C:\\Apps\\MyRay.exe", "", "").workspace.as_deref(), Some("dev"));
+    assert_eq!(config.decision("Ray.exe", "", "").workspace, None);
 }
 
 #[test]
@@ -34,6 +74,8 @@ fn built_in_shortcuts_use_three_layers() {
     assert_eq!(command_for(&config, "mod-shift-left").as_deref(), Some("focus-monitor left"));
     assert_eq!(command_for(&config, "mod-shift-cmd-h").as_deref(), Some("move-column-to-monitor left"));
     assert_eq!(command_for(&config, "mod-1").as_deref(), Some("focus-workspace-position 1"));
+    assert_eq!(command_for(&config, "mod-v").as_deref(), Some("toggle-floating"));
+    assert_eq!(command_for(&config, "mod-shift-f").as_deref(), Some("toggle-float-app"));
     assert_eq!(command_for(&config, "mod-[").as_deref(), Some("consume-or-expel-window left"));
     assert_eq!(command_for(&config, "mod-r").as_deref(), Some("cycle-width next"));
     assert_eq!(command_for(&config, "mod-shift-slash").as_deref(), Some("toggle-cheatsheet"));
@@ -165,6 +207,7 @@ fn commands_parse_like_the_original() {
     assert!(parse_command("move-window left").is_err());
     assert!(parse_command("set-column-width 0").is_err());
     assert!(parse_command("focus-workspace-position 0").is_err());
+    assert_eq!(parse_command("toggle-float-app"), Ok(Command::ToggleFloatApp));
 }
 
 fn app_window() -> WindowTraits {
@@ -195,6 +238,10 @@ fn system_prompt_executables_are_recognized_case_insensitively() {
     assert!(is_system_prompt("CredentialUIBroker.exe"));
     assert!(!is_system_prompt("explorer.exe"));
     assert!(!is_system_prompt("other-smartscreen.exe"));
+    assert!(is_quick_launch_overlay("C:\\Program Files\\Raycast\\Raycast.exe"));
+    assert!(is_quick_launch_overlay("Skry.exe"));
+    assert!(is_quick_launch_overlay("Scry.exe"));
+    assert!(!is_quick_launch_overlay("Taskmgr.exe"));
 }
 
 #[test]
@@ -227,7 +274,19 @@ fn rules_override_automatic_classification() {
     assert_eq!(with_rule(Classification::Float, false, true), Classification::Tile);
     assert_eq!(with_rule(Classification::Skip, false, true), Classification::Tile);
     assert_eq!(with_rule(Classification::Tile, true, false), Classification::Float);
+    assert_eq!(with_rule(Classification::Skip, true, false), Classification::Float);
     assert_eq!(with_rule(Classification::Ignore, false, true), Classification::Ignore);
+    assert_eq!(with_rule(Classification::Ignore, true, false), Classification::Ignore);
+    assert!(is_system_prompt("consent.exe"));
+}
+
+#[test]
+fn configured_quick_launch_apps_float_skipped_overlays_but_never_claim_ignored_windows() {
+    let config = Config::default();
+    let decision = config.decision("Raycast.exe", "", "");
+    assert_eq!(with_rule(Classification::Skip, decision.floating, decision.force_tiling), Classification::Float);
+    assert_eq!(with_rule(Classification::Ignore, decision.floating, decision.force_tiling), Classification::Ignore);
+    assert!(is_system_prompt("smartscreen.exe"));
 }
 
 #[test]

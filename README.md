@@ -48,6 +48,11 @@ windows on the focused desktop: pick one to scroll to it and focus it, or step w
 **Reload config**, **Open config file**, **Shortcuts**, the log, or **Quit**.
 Quitting also brings every off-screen window back.
 
+The tray menu also offers **Float / Tile focused window** and **Always float
+<App>** for the foreground app. **Always float <App>** is checked when that
+executable is in `floating_apps`; choosing it adds or removes the app and updates
+its open windows immediately.
+
 A window that is alone on its desktop fills the screen (inside the gaps). When a
 second window opens, both return to their normal widths side by side; when one
 closes again, the remaining window fills the screen again. Turn this off with
@@ -74,6 +79,7 @@ To start it with Windows, put a shortcut to `defi.exe` in `shell:startup`.
 | `mod` + `.` | Split the window out of its stack |
 | `mod` + `[` / `]` | Join that side, or split out to that side |
 | `mod` + `V` | Float or tile the window; `mod` + `Shift` + `V` selects floating windows |
+| `mod` + `Shift` + `F` | Add or remove the focused app from `floating_apps` and update its open windows |
 | `mod` + `I`/`U` (or `PgUp`/`PgDn`) | Workspace above/below |
 | `mod` + `Win` + `I`/`U` | Move the column to the workspace above/below |
 | `mod` + `1`…`9` | Workspace by name or position; with `Win`, move the column there |
@@ -225,6 +231,12 @@ Defi). Windows specifics:
   that monitor. A column partly scrolled out of view is trimmed at an edge shared
   with another monitor, and a parked window that would sit on a neighbour waits
   below every monitor instead. Set it to `false` for the original behaviour.
+- `floating_apps` is a list of executable names that automatically float. It
+  defaults to `Raycast.exe`, `Skry.exe`, `Scry.exe`, and `Taskmgr.exe`.
+  `toggle-floating` (`mod` + `V`, `Ctrl+Alt+V` by default) toggles only the
+  focused window for the current session; `toggle-float-app` (`mod` + `Shift` +
+  `F`, `Ctrl+Alt+Shift+F`) adds or removes the focused app from the persistent
+  list. The tray menu has the same focused-window and always-float actions.
 
 ### Which windows are tiled
 
@@ -232,7 +244,11 @@ Ordinary resizable application windows tile. Dialogs, windows owned by another
 window, fixed-size and always-on-top windows float on their workspace. Tool
 windows, menus, tooltips, splash screens, the taskbar and other shell surfaces are
 left alone. Use `[[rules]] window = "force-tiled"` or `"force-floating"` when a
-window is placed wrong.
+window is placed wrong. Shell and system security prompts such as `consent.exe`,
+`smartscreen.exe`, and `credentialuibroker.exe` stay unmanaged. For other windows,
+explicit `[[rules]]` take precedence over `floating_apps`; then matching apps float,
+and remaining windows follow the automatic Win32 style check. A session toggle
+overrides that per-window choice until the window is closed or toggled again.
 
 Defi keeps Windows security prompts such as SmartScreen outside the tiled layout
 and gives them priority as they open on the desktop. Foreground dialogs keep focus

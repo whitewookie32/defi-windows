@@ -22,6 +22,8 @@ pub const MENU_QUIT: usize = 6;
 pub const MENU_SETTINGS: usize = 7;
 pub const MENU_NEXT_WINDOW: usize = 8;
 pub const MENU_PREVIOUS_WINDOW: usize = 9;
+pub const MENU_TOGGLE_FLOATING: usize = 10;
+pub const MENU_TOGGLE_FLOAT_APP: usize = 11;
 /// Entries of the window list count up from here.
 pub const MENU_WINDOW: usize = 1000;
 
@@ -97,11 +99,19 @@ impl Tray {
     }
 }
 
-/// The main menu, for a right click: status, settings, pause and quit.
-pub fn show_menu(window: HWND, status: &str, paused: bool) -> usize {
-    let items = vec![
+/// The main menu, for a right click: status, floating actions, settings, pause and quit.
+pub fn show_menu(window: HWND, status: &str, paused: bool, app_id: Option<&str>, always_float: bool) -> usize {
+    let mut items = vec![
         (MF_STRING | MF_GRAYED, 0, format!("Defi - {status}")),
         (MF_SEPARATOR, 0, String::new()),
+        (MF_STRING, MENU_TOGGLE_FLOATING, "Float / Tile focused window".into()),
+    ];
+    if let Some(app_id) = app_id.filter(|id| !id.is_empty()) {
+        items.push((MF_STRING | if always_float { MF_CHECKED } else { MF_UNCHECKED }, MENU_TOGGLE_FLOAT_APP, format!("Always float {app_id}")));
+    } else {
+        items.push((MF_STRING | MF_GRAYED, 0, "Always float focused app".into()));
+    }
+    items.extend([
         (MF_STRING, MENU_SETTINGS, "Settings...".into()),
         (MF_STRING | if paused { MF_CHECKED } else { MF_UNCHECKED }, MENU_PAUSE, "Pause".into()),
         (MF_STRING, MENU_RELOAD, "Reload config".into()),
@@ -110,7 +120,7 @@ pub fn show_menu(window: HWND, status: &str, paused: bool) -> usize {
         (MF_STRING, MENU_OPEN_LOG, "Open log".into()),
         (MF_SEPARATOR, 0, String::new()),
         (MF_STRING, MENU_QUIT, "Quit".into()),
-    ];
+    ]);
     popup(window, &items)
 }
 

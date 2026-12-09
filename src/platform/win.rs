@@ -7,10 +7,18 @@ use std::mem::size_of;
 
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -36,7 +44,12 @@ pub fn wide(text: &str) -> Vec<u16> {
 }
 
 fn rect(r: RECT) -> Rect {
-    Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64)
+    Rect::new(
+        r.left as f64,
+        r.top as f64,
+        (r.right - r.left) as f64,
+        (r.bottom - r.top) as f64,
+    )
 }
 
 pub fn is_window(window: WindowId) -> bool {
@@ -61,6 +74,34 @@ pub fn process_id(window: HWND) -> u32 {
     pid
 }
 
+/// Whether the process owning a window has an elevated token. `None` means Windows
+/// would not let Defi inspect the process token, so callers should treat it as unknown.
+pub fn is_elevated(window: HWND) -> Option<bool> {
+    let process =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id(window)).ok()? };
+    let result = unsafe {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            None
+        } else {
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut returned = 0u32;
+            let read = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            read.then_some(elevation.TokenIsElevated != 0)
+        }
+    };
+    let _ = unsafe { CloseHandle(process) };
+    result
+}
+
 /// The executable's file name, such as `Code.exe`: the Windows counterpart of a bundle ID.
 pub fn app_id(window: HWND) -> String {
     let pid = process_id(window);
@@ -70,21 +111,34 @@ pub fn app_id(window: HWND) -> String {
         };
         let mut buffer = [0u16; 1024];
         let mut size = buffer.len() as u32;
-        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size);
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        );
         let _ = CloseHandle(process);
         if result.is_err() {
             return String::new();
         }
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        path.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_string()
     }
 }
 
 pub fn is_cloaked(window: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
-        DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32)
-            .is_ok()
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
             && cloaked != 0
     }
 }
@@ -138,7 +192,11 @@ pub fn traits(window: HWND) -> WindowTraits {
 }
 
 pub fn owner(window: HWND) -> Option<HWND> {
-    unsafe { GetWindow(window, GW_OWNER).ok().filter(|owner| !owner.is_invalid()) }
+    unsafe {
+        GetWindow(window, GW_OWNER)
+            .ok()
+            .filter(|owner| !owner.is_invalid())
+    }
 }
 
 pub fn is_maximized(window: HWND) -> bool {
@@ -169,6 +227,28 @@ pub fn raise_prompt(window: HWND) {
 pub fn foreground() -> Option<WindowId> {
     let window = unsafe { GetForegroundWindow() };
     (!window.is_invalid()).then(|| id(window))
+}
+
+/// Raises an active floating window in the normal Z-order band without moving,
+/// resizing, or activating it. Never lift it over a foreground dialog or security
+/// prompt that may have appeared while the daemon was processing an earlier event.
+pub fn raise_floating(window: WindowId) -> bool {
+    if foreground().is_some_and(is_prompt) {
+        return false;
+    }
+    let target = hwnd(window);
+    unsafe {
+        SetWindowPos(
+            target,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+        )
+        .is_ok()
+    }
 }
 
 fn is_prompt(window: WindowId) -> bool {
@@ -202,7 +282,16 @@ pub fn focus(window: WindowId) -> bool {
         }
         let input = INPUT {
             r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSE_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 } },
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: MOUSE_EVENT_FLAGS(0),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
         };
         SendInput(&[input], size_of::<INPUT>() as i32);
         SetForegroundWindow(target).as_bool()
@@ -217,8 +306,16 @@ fn outer_for(window: HWND, visible: Rect) -> Rect {
             let top = shown.y - outer.y;
             let right = outer.right() - shown.right();
             let bottom = outer.bottom() - shown.bottom();
-            if [left, top, right, bottom].iter().all(|m| (0.0..=32.0).contains(m)) {
-                return Rect::new(visible.x - left, visible.y - top, visible.width + left + right, visible.height + top + bottom);
+            if [left, top, right, bottom]
+                .iter()
+                .all(|m| (0.0..=32.0).contains(m))
+            {
+                return Rect::new(
+                    visible.x - left,
+                    visible.y - top,
+                    visible.width + left + right,
+                    visible.height + top + bottom,
+                );
             }
             visible
         }
@@ -237,6 +334,9 @@ pub fn apply_frames(frames: &[(WindowId, Rect, bool)]) {
     for &(window, visible, resize) in frames {
         let target = hwnd(window);
         let outer = outer_for(target, visible).rounded();
+        if outer_frame(target).is_some_and(|current| frame_unchanged(current, outer, resize)) {
+            continue;
+        }
         let flags = if resize { base } else { base | SWP_NOSIZE };
         if unsafe { IsHungAppWindow(target).as_bool() } {
             set_frame_async(target, outer, flags);
@@ -274,6 +374,13 @@ pub fn apply_frames(frames: &[(WindowId, Rect, bool)]) {
             set_frame_async(target, outer, flags);
         }
     }
+}
+
+fn frame_unchanged(current: Rect, target: Rect, resize: bool) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    close(current.x, target.x)
+        && close(current.y, target.y)
+        && (!resize || (close(current.width, target.width) && close(current.height, target.height)))
 }
 
 fn set_frame_async(target: HWND, outer: Rect, flags: SET_WINDOW_POS_FLAGS) {
@@ -323,30 +430,50 @@ pub fn top_level_windows() -> Vec<WindowId> {
     }
     let mut windows: Vec<WindowId> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(collect), LPARAM(&mut windows as *mut Vec<WindowId> as isize));
+        let _ = EnumWindows(
+            Some(collect),
+            LPARAM(&mut windows as *mut Vec<WindowId> as isize),
+        );
     }
     windows
 }
 
 pub fn monitors() -> Vec<MonitorInfo> {
-    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
         let monitors = &mut *(data.0 as *mut Vec<HMONITOR>);
         monitors.push(monitor);
         BOOL(1)
     }
     let mut handles: Vec<HMONITOR> = Vec::new();
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut handles as *mut Vec<HMONITOR> as isize));
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM(&mut handles as *mut Vec<HMONITOR> as isize),
+        );
     }
     handles
         .into_iter()
         .filter_map(|monitor| unsafe {
             let mut info = MONITORINFOEXW::default();
             info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-            if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            if !GetMonitorInfoW(
+                monitor,
+                &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+            )
+            .as_bool()
+            {
                 return None;
             }
-            let device = String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_string();
+            let device = String::from_utf16_lossy(&info.szDevice)
+                .trim_end_matches('\0')
+                .to_string();
             let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
             Some(MonitorInfo {
@@ -368,7 +495,11 @@ pub fn refresh_rate() -> f64 {
         let dc = GetDC(None);
         let rate = GetDeviceCaps(Some(dc), VREFRESH);
         ReleaseDC(None, dc);
-        if rate > 1 { rate as f64 } else { 60.0 }
+        if rate > 1 {
+            rate as f64
+        } else {
+            60.0
+        }
     }
 }
 

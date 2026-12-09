@@ -3,6 +3,10 @@
 
 mod = "ctrl+alt"
 
+# Executable names automatically placed in floating windows. A matching
+# [[rules]] window = "force-tiled" rule takes precedence.
+floating_apps = ["Raycast.exe", "Skry.exe", "Scry.exe", "Taskmgr.exe"]
+
 [input]
 focus_follows_mouse = true
 mouse_follows_focus = true
@@ -32,6 +36,10 @@ default = "dev"
 
 [keys]
 "mod-d" = "diagnostic-mark"
+# Defaults: mod-v toggles the focused window between floating and tiled;
+# mod-shift-f toggles its app in floating_apps and updates open windows.
+# "mod-v" = "toggle-floating"
+# "mod-shift-f" = "toggle-float-app"
 # Windows additions, unbound by default:
 # "mod-p" = "toggle-pause"
 # "mod-shift-q" = "quit"

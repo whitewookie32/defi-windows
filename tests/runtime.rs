@@ -141,6 +141,77 @@ fn owned_dialogs_float_on_their_owners_workspace() {
 }
 
 #[test]
+fn toggling_a_tiled_window_restores_its_original_frame() {
+    let mut state = State::new(Config::default(), vec![monitor("one", 0.0, true)]);
+    let mut app = window(42, "editor.exe", 0.0);
+    app.frame = Rect::new(137.0, 91.0, 920.0, 680.0);
+    state.window_opened(app);
+
+    let effects = state.execute(&parse_command("toggle-floating").unwrap());
+    assert!(effects.relayout);
+    let placement = state.plan().into_iter().find(|p| p.window == 42).unwrap();
+    assert_eq!(placement.frame, Rect::new(137.0, 91.0, 920.0, 680.0));
+    assert_eq!(state.active_workspace(0).floating, vec![42]);
+}
+
+#[test]
+fn toggling_a_maximized_window_uses_a_centered_seventy_percent_frame() {
+    let mut state = State::new(Config::default(), vec![monitor("one", 0.0, true)]);
+    let mut app = window(43, "editor.exe", 0.0);
+    app.frame = Rect::new(0.0, 0.0, 1920.0, 1032.0);
+    state.window_opened(app);
+
+    state.execute(&parse_command("toggle-floating").unwrap());
+    let placement = state.plan().into_iter().find(|p| p.window == 43).unwrap();
+    let expected = Rect::new(288.0, 154.8, 1344.0, 722.4);
+    assert!((placement.frame.x - expected.x).abs() < 1e-6);
+    assert!((placement.frame.y - expected.y).abs() < 1e-6);
+    assert!((placement.frame.width - expected.width).abs() < 1e-6);
+    assert!((placement.frame.height - expected.height).abs() < 1e-6);
+}
+
+#[test]
+fn toggle_float_app_changes_open_windows_and_returns_the_app_id_for_persistence() {
+    let mut state = State::new(Config::default(), vec![monitor("one", 0.0, true)]);
+    state.window_opened(window(44, "Raycast.exe", 0.0));
+    assert_eq!(state.active_workspace(0).floating, vec![44]);
+
+    let effects = state.execute(&parse_command("toggle-float-app").unwrap());
+    assert_eq!(effects.toggle_float_app.as_deref(), Some("Raycast.exe"));
+    assert!(state.active_workspace(0).floating.is_empty());
+    assert_eq!(state.active_workspace(0).columns[0].windows, vec![44]);
+
+    state.execute(&parse_command("toggle-float-app").unwrap());
+    assert_eq!(state.active_workspace(0).floating, vec![44]);
+}
+
+#[test]
+fn config_reload_re_evaluates_apps_and_preserves_session_override_until_rule_changes() {
+    let mut state = State::new(Config::default(), vec![monitor("one", 0.0, true)]);
+    state.window_opened(window(45, "Raycast.exe", 0.0));
+    assert_eq!(state.active_workspace(0).floating, vec![45]);
+    state.set_config(Config::parse("floating_apps = []\n").unwrap());
+    assert!(state.active_workspace(0).floating.is_empty());
+    assert_eq!(state.active_workspace(0).columns[0].windows, vec![45]);
+
+    state.execute(&parse_command("toggle-floating").unwrap());
+    assert_eq!(state.active_workspace(0).floating, vec![45]);
+    state.set_config(Config::default());
+    assert_eq!(state.active_workspace(0).floating, vec![45], "manual override survives ordinary reloads");
+
+    let force_tiled = Config::parse(
+        r#"[[rules]]
+app_id = "Raycast.exe"
+window = "force-tiled"
+"#,
+    )
+    .unwrap();
+    state.set_config(force_tiled);
+    assert!(state.active_workspace(0).floating.is_empty());
+    assert_eq!(state.active_workspace(0).columns[0].windows, vec![45]);
+}
+
+#[test]
 fn monitors_are_reached_by_direction() {
     let mut state = State::new(Config::default(), vec![monitor("right", 1920.0, false), monitor("left", 0.0, true)]);
     assert_eq!(state.monitors[0].info.id, "left");

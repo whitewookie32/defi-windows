@@ -244,6 +244,13 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+fn same_executable_name(left: &str, right: &str) -> bool {
+    fn basename(name: &str) -> &str {
+        name.rsplit(['\\', '/']).next().unwrap_or(name)
+    }
+    basename(left).eq_ignore_ascii_case(basename(right))
+}
+
 fn with_app(action: impl FnOnce(&mut App)) {
     APP.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -310,10 +317,18 @@ fn run_ui_actions() {
             }
             UiAction::Menu => {
                 let mut context = None;
-                with_app(|app| context = Some((app.window, app.state.status_line(), app.paused)));
-                if let Some((window, status, paused)) = context {
-                    let chosen = tray::show_menu(window, &status, paused);
-                    with_app(|app| app.menu(chosen));
+                with_app(|app| {
+                    let foreground = win::foreground();
+                    let app_id = foreground
+                        .map(|id| (id, win::app_id(win::hwnd(id))))
+                        .filter(|(_, app_id)| !app_id.is_empty() && !is_system_prompt(app_id))
+                        .map(|(_, app_id)| app_id);
+                    let always_float = app_id.as_ref().is_some_and(|id| app.state.config.is_floating_app(id));
+                    context = Some((app.window, app.state.status_line(), app.paused, app_id, always_float, foreground));
+                });
+                if let Some((window, status, paused, app_id, always_float, foreground)) = context {
+                    let chosen = tray::show_menu(window, &status, paused, app_id.as_deref(), always_float);
+                    with_app(|app| app.menu(chosen, app_id.as_deref(), foreground));
                 }
             }
             UiAction::WindowMenu => {
@@ -333,7 +348,7 @@ fn run_ui_actions() {
                             let effects = app.state.choose_window(id);
                             app.apply(effects);
                         }
-                        None => app.menu(chosen),
+                        None => app.menu(chosen, None, None),
                     });
                 }
             }
@@ -569,17 +584,19 @@ impl App {
             }
             return None;
         }
-        let classification = classify(&traits);
-        if classification == Classification::Ignore {
+        if win::is_elevated(window) == Some(true) {
+            return None;
+        }
+        let automatic_classification = classify(&traits);
+        if automatic_classification == Classification::Ignore {
             return None;
         }
         // Skipped windows still reach the state, where a force-tiled rule may claim them.
         let decision = self.state.config.decision(&app_id, &traits.title, &traits.class);
-        let classification = crate::classify::with_rule(classification, decision.floating, decision.force_tiling);
-        if !matches!(classification, Classification::Tile | Classification::Float) {
-            return None;
-        }
-        if classification == Classification::Tile && win::is_maximized(window) {
+        let effective_classification =
+            crate::classify::with_rule(automatic_classification, decision.floating, decision.force_tiling);
+        let original_frame = win::visible_frame(window).unwrap_or_default();
+        if effective_classification == Classification::Tile && win::is_maximized(window) {
             win::restore(window);
         }
         Some(NewWindow {
@@ -587,8 +604,8 @@ impl App {
             app_id,
             title: traits.title,
             class: traits.class,
-            frame: win::visible_frame(window).unwrap_or_default(),
-            classification,
+            frame: original_frame,
+            classification: automatic_classification,
             owner: win::owner(window).map(win::id),
             focused,
             at_startup,
@@ -671,11 +688,56 @@ impl App {
         if self.paused && command != Command::TogglePause && command != Command::Quit {
             return;
         }
+        if matches!(command, Command::ToggleFloating | Command::ToggleFloatApp) {
+            let Some(foreground) = win::foreground() else { return };
+            let live_app = win::app_id(win::hwnd(foreground));
+            if is_system_prompt(&live_app) {
+                return;
+            }
+            self.sync_foreground_window(foreground, command == Command::ToggleFloating);
+            let foreground_managed = self.state.windows.contains_key(&foreground);
+            if command == Command::ToggleFloating && (!foreground_managed || self.state.focused_window != Some(foreground)) {
+                return;
+            }
+            if command == Command::ToggleFloatApp
+                && !live_app.is_empty()
+                && (!foreground_managed || self.state.focused_window != Some(foreground))
+            {
+                let effects = self.state.toggle_float_app_for(&live_app);
+                self.apply(effects);
+                return;
+            }
+        }
         let effects = self.state.execute(&command);
         self.apply(effects);
     }
 
+    fn sync_foreground_window(&mut self, foreground: WindowId, adopt_skip: bool) {
+        if !win::is_window(foreground) {
+            return;
+        }
+        if self.state.focused_window == Some(foreground) && self.state.windows.contains_key(&foreground) {
+            return;
+        }
+        if self.state.windows.contains_key(&foreground) {
+            let effects = self.state.window_focused(foreground);
+            self.apply(effects);
+        } else if let Some(mut new) = self.describe(foreground, true, false) {
+            // A safe popup/overlay is normally skipped. An explicit float toggle is
+            // the user's request to manage this one window for the current session.
+            if adopt_skip && new.classification == Classification::Skip {
+                new.classification = Classification::Tile;
+            }
+            let effects = self.state.window_opened(new);
+            self.apply(effects);
+        }
+    }
+
     fn apply(&mut self, effects: Effects) {
+        if effects.toggle_float_app.is_some() {
+            let floating_apps = self.state.config.floating_apps.clone();
+            self.persist_floating_apps(&floating_apps);
+        }
         if effects.relayout {
             self.relayout(true);
         }
@@ -714,9 +776,27 @@ impl App {
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if self.paused { " (paused)" } else { "" }));
     }
 
-    fn menu(&mut self, chosen: usize) {
+    fn menu(&mut self, chosen: usize, app_id: Option<&str>, foreground: Option<WindowId>) {
         match chosen {
             tray::MENU_SETTINGS => queue_ui(UiAction::Settings(self.config_path.clone())),
+            tray::MENU_TOGGLE_FLOATING => {
+                let Some(foreground) = foreground else { return };
+                if is_system_prompt(&win::app_id(win::hwnd(foreground))) {
+                    return;
+                }
+                self.sync_foreground_window(foreground, true);
+                if !self.state.windows.contains_key(&foreground) || self.state.focused_window != Some(foreground) {
+                    return;
+                }
+                let effects = self.state.execute(&Command::ToggleFloating);
+                self.apply(effects);
+            }
+            tray::MENU_TOGGLE_FLOAT_APP => {
+                if let Some(app_id) = app_id.filter(|id| !id.is_empty()) {
+                    let effects = self.state.toggle_float_app_for(app_id);
+                    self.apply(effects);
+                }
+            }
             tray::MENU_NEXT_WINDOW | tray::MENU_PREVIOUS_WINDOW => {
                 let direction = if chosen == tray::MENU_NEXT_WINDOW { Direction::Next } else { Direction::Previous };
                 let effects = self.state.execute(&Command::CycleWindows(direction));
@@ -731,6 +811,55 @@ impl App {
                 let _ = DestroyWindow(self.window);
             },
             _ => {}
+        }
+    }
+
+    /// Writes the effective app list through toml_edit, retaining comments and rules.
+    fn persist_floating_apps(&mut self, floating_apps: &[String]) {
+        let source = match std::fs::read_to_string(&self.config_path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => crate::config::EXAMPLE_CONFIG.to_string(),
+            Err(error) => {
+                logging::line(&format!("could not read config for floating_apps: {error}"));
+                self.tray.notify("Defi config error", "Could not read config.toml to update floating_apps.", true);
+                return;
+            }
+        };
+        let Ok(mut document) = source.parse::<toml_edit::DocumentMut>() else {
+            self.tray.notify("Defi config error", "Could not update floating_apps in config.toml.", true);
+            return;
+        };
+        let current = document.get_mut("floating_apps").and_then(toml_edit::Item::as_array_mut);
+        if let Some(array) = current {
+            for index in (0..array.len()).rev() {
+                let keep = array.get(index).and_then(toml_edit::Value::as_str).is_some_and(|name| {
+                    floating_apps.iter().any(|app| same_executable_name(app, name))
+                });
+                if !keep {
+                    array.remove(index);
+                }
+            }
+            for app in floating_apps {
+                if !array.iter().filter_map(toml_edit::Value::as_str).any(|name| same_executable_name(app, name)) {
+                    array.push(app.as_str());
+                }
+            }
+        } else {
+            let mut array = toml_edit::Array::new();
+            for app in floating_apps {
+                array.push(app.as_str());
+            }
+            document["floating_apps"] = toml_edit::value(array);
+        }
+        if let Some(parent) = self.config_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&self.config_path, document.to_string()) {
+            Ok(()) => self.reload_config(true),
+            Err(error) => {
+                logging::line(&format!("could not write floating_apps: {error}"));
+                self.tray.notify("Defi config error", "Could not save floating_apps to config.toml.", true);
+            }
         }
     }
 
@@ -889,13 +1018,11 @@ impl App {
         let delay = Duration::from_millis(self.state.config.input.focus_follows_mouse_delay_ms as u64);
         match self.hover {
             Some((hovered, since)) if hovered == window => {
-                if since.elapsed() >= delay
-                    && self.state.pointer_focus_allowed(window)
-                    && win::foreground() != Some(window)
-                    && win::focus(window)
-                {
-                    let effects = self.state.window_focused(window);
-                    self.apply(effects);
+                if since.elapsed() >= delay && self.state.pointer_focus_allowed(window) && win::foreground() != Some(window) {
+                    if win::focus(window) {
+                        let effects = self.state.window_focused(window);
+                        self.apply(effects);
+                    }
                 }
             }
             _ => self.hover = Some((window, Instant::now())),
@@ -989,6 +1116,22 @@ impl App {
             batch.push((id, rect, resize));
         }
         win::apply_frames(&batch);
+        if !batch.is_empty() {
+            self.raise_active_floaters();
+        }
+    }
+
+    fn raise_active_floaters(&self) {
+        for monitor in &self.state.monitors {
+            let workspace = &monitor.workspaces[monitor.active_index()];
+            let focused = workspace.selected_floating_window();
+            for &window in workspace.floating.iter().filter(|&&id| Some(id) != focused) {
+                let _ = win::raise_floating(window);
+            }
+            if let Some(window) = focused {
+                let _ = win::raise_floating(window);
+            }
+        }
     }
 
     fn stop_animation(&mut self) {

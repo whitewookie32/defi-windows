@@ -25,6 +25,20 @@ pub struct MonitorInfo {
     pub primary: bool,
 }
 
+fn restored_float_frame(original: Rect, viewport: Rect) -> Rect {
+    if original.width >= viewport.width * 0.9 || original.height >= viewport.height * 0.9 {
+        let width = viewport.width * 0.7;
+        let height = viewport.height * 0.7;
+        Rect::new(viewport.x + (viewport.width - width) / 2.0, viewport.y + (viewport.height - height) / 2.0, width, height)
+    } else {
+        original
+    }
+}
+
+fn app_basename(app_id: &str) -> String {
+    app_id.rsplit(['\\', '/']).next().unwrap_or(app_id).trim().to_owned()
+}
+
 #[derive(Clone, Debug)]
 pub struct Monitor {
     pub info: MonitorInfo,
@@ -54,6 +68,10 @@ pub struct ManagedWindow {
     pub app_id: String,
     pub title: String,
     pub class: String,
+    pub original_frame: Rect,
+    pub base_floating: bool,
+    pub window_rule_override: Option<bool>,
+    pub manual_floating_override: Option<bool>,
     pub floating_frame: Option<Rect>,
     /// The window's own size, kept inside its tile under `intrinsic_size`.
     pub intrinsic_size: Option<(f64, f64)>,
@@ -90,6 +108,7 @@ pub struct Effects {
     pub open_settings: bool,
     pub toggle_pause: bool,
     pub reload_config: bool,
+    pub toggle_float_app: Option<String>,
     pub quit: bool,
 }
 
@@ -160,6 +179,7 @@ impl State {
     /// workspaces it adds start on the primary monitor.
     pub fn set_config(&mut self, config: Config) {
         self.config = config;
+        self.reevaluate_windows();
         let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
         for name in self.config.workspaces.names.clone() {
             if self.find_workspace(&name).is_none() {
@@ -170,6 +190,70 @@ impl State {
         }
         self.maintain_workspaces();
         self.repair_all();
+    }
+
+    pub fn focused_app_id(&self) -> Option<&str> {
+        self.focused_window.and_then(|window| self.windows.get(&window)).map(|window| window.app_id.as_str())
+    }
+
+    pub fn toggle_float_app_for(&mut self, app_id: &str) -> Effects {
+        let app_id = app_basename(app_id);
+        if app_id.is_empty() { return Effects::default() }
+        self.toggle_float_app(&app_id);
+        self.maintain_workspaces();
+        self.repair_all();
+        Effects { relayout: true, toggle_float_app: Some(app_id), ..Effects::default() }
+    }
+
+    fn default_floating(&self, window: WindowId) -> bool {
+        let Some(managed) = self.windows.get(&window) else { return false };
+        let decision = self.config.decision(&managed.app_id, &managed.title, &managed.class);
+        decision.window_override.unwrap_or_else(|| self.config.is_floating_app(&managed.app_id) || managed.base_floating)
+    }
+
+    fn reevaluate_windows(&mut self) {
+        let targets: Vec<(WindowId, bool, Option<bool>, bool)> = self.windows.values().map(|window| {
+            let decision = self.config.decision(&window.app_id, &window.title, &window.class);
+            let rule_changed = decision.window_override != window.window_rule_override;
+            let manual = if rule_changed { None } else { window.manual_floating_override };
+            let floating = manual.unwrap_or_else(|| decision.window_override.unwrap_or_else(|| {
+                self.config.is_floating_app(&window.app_id) || window.base_floating
+            }));
+            (window.id, floating, decision.window_override, rule_changed)
+        }).collect();
+        for (id, floating, window_rule_override, rule_changed) in targets {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.window_rule_override = window_rule_override;
+                if rule_changed { window.manual_floating_override = None; }
+            }
+            self.move_window_layer(id, floating);
+        }
+    }
+
+    fn move_window_layer(&mut self, window: WindowId, floating: bool) {
+        let Some((mi, wi)) = self.locate(window) else { return };
+        let current_floating = self.monitors[mi].workspaces[wi].floating.contains(&window);
+        if current_floating == floating { return }
+        let space = self.space(mi);
+        let selected = self.monitors[mi].workspaces[wi].selected_window() == Some(window);
+        layout::remove_window(&mut self.monitors[mi].workspaces[wi], window, &space);
+        if floating {
+            let original = self.windows.get(&window).map(|w| w.original_frame).unwrap_or(space.viewport);
+            let frame = restored_float_frame(original, space.viewport);
+            let ws = &mut self.monitors[mi].workspaces[wi];
+            ws.floating.push(window);
+            if selected || ws.columns.is_empty() {
+                ws.focused_floating = ws.floating.len() - 1;
+                ws.focused_layer = FocusLayer::Floating;
+            }
+            if let Some(managed) = self.windows.get_mut(&window) { managed.floating_frame = Some(frame); }
+        } else {
+            let ws = &mut self.monitors[mi].workspaces[wi];
+            let focus = selected || ws.columns.is_empty();
+            insert_new_window(ws, window, ColumnWidth::Fraction(self.config.layout.default_column_width), focus, &space);
+            if selected { ws.focused_layer = FocusLayer::Tiled; }
+            if let Some(managed) = self.windows.get_mut(&window) { managed.floating_frame = None; }
+        }
     }
 
     fn new_workspace_id(&mut self) -> String {
@@ -362,6 +446,10 @@ impl State {
                 app_id: new.app_id.clone(),
                 title: new.title.clone(),
                 class: new.class.clone(),
+                original_frame: new.frame,
+                base_floating: new.classification == Classification::Float,
+                window_rule_override: decision.window_override,
+                manual_floating_override: None,
                 floating_frame: floating.then_some(new.frame),
                 intrinsic_size: decision.intrinsic_size.then_some((new.frame.width, new.frame.height)),
                 extra_cycle_width: decision.initial_column_width.filter(|_| decision.include_initial_width_in_cycle),
@@ -912,6 +1000,11 @@ impl State {
             Command::CenterColumn => center_column(self.active_workspace_mut(mi), &space),
             Command::CenterVisibleColumns => center_visible_columns(self.active_workspace_mut(mi), &space),
             Command::ToggleFloating => self.toggle_floating(mi),
+            Command::ToggleFloatApp => {
+                if let Some(app_id) = self.focused_app_id().map(str::to_owned) {
+                    effects = self.toggle_float_app_for(&app_id);
+                }
+            }
             Command::JoinWindow(direction) => {
                 let ws = self.active_workspace_mut(mi);
                 if ws.focused_layer == FocusLayer::Tiled {
@@ -1131,32 +1224,25 @@ impl State {
     }
 
     fn toggle_floating(&mut self, monitor: usize) {
-        let space = self.space(monitor);
-        let frames = compute_layout(self.active_workspace(monitor), &space);
         let ws = self.active_workspace(monitor);
         let floating_selected = ws.focused_layer == FocusLayer::Floating || ws.columns.is_empty();
-        if floating_selected {
-            let Some(window) = ws.selected_floating_window() else { return };
-            let ws = self.active_workspace_mut(monitor);
-            layout::remove_window(ws, window, &space);
-            let width = ColumnWidth::Fraction(space.settings.default_column_width);
-            insert_new_window(ws, window, width, true, &space);
-            if let Some(managed) = self.windows.get_mut(&window) {
-                managed.floating_frame = None;
-            }
-        } else {
-            let Some(window) = ws.selected_tiled_window() else { return };
-            // The window floats where it was tiled, as in the original.
-            let frame = frames.iter().find(|(id, _)| *id == window).map(|(_, f)| *f);
-            let ws = self.active_workspace_mut(monitor);
-            layout::remove_window(ws, window, &space);
-            ws.floating.push(window);
-            ws.focused_floating = ws.floating.len() - 1;
-            ws.focused_layer = FocusLayer::Floating;
-            if let Some(managed) = self.windows.get_mut(&window) {
-                managed.floating_frame = Some(frame.unwrap_or(space.viewport));
-            }
+        let window = if floating_selected { ws.selected_floating_window() } else { ws.selected_tiled_window() };
+        let Some(window) = window else { return };
+        let target = !floating_selected;
+        let default = self.default_floating(window);
+        if let Some(managed) = self.windows.get_mut(&window) {
+            managed.manual_floating_override = if target == default { None } else { Some(target) };
         }
+        self.move_window_layer(window, target);
+    }
+
+    fn toggle_float_app(&mut self, app_id: &str) {
+        if let Some(index) = self.config.floating_apps.iter().position(|app| app_basename(app).eq_ignore_ascii_case(app_id)) {
+            self.config.floating_apps.remove(index);
+        } else {
+            self.config.floating_apps.push(app_id.to_owned());
+        }
+        self.reevaluate_windows();
     }
 
     pub fn cheatsheet_text(&self) -> String {

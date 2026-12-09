@@ -25,6 +25,7 @@ fn values_show_the_effective_settings() {
     assert_eq!(shown[index("fill_single_window")], "true");
     assert_eq!(shown[index("preset_column_widths")], "0.33, 0.5, 0.66, 0.8");
     assert_eq!(shown[index("names")], "dev, web, dev-secondary, tools");
+    assert_eq!(shown[index("floating_apps")], "Raycast.exe, Skry.exe, Scry.exe, Taskmgr.exe");
     assert_eq!(shown[index("keys")], "mod-d = diagnostic-mark");
 }
 
@@ -99,6 +100,37 @@ fn describe_lists_ids_kinds_and_values() {
     assert_eq!(gaps["value"], "4");
     let center = json["fields"].as_array().unwrap().iter().find(|f| f["id"] == "layout.center_focused_column").unwrap();
     assert_eq!(center["options"], serde_json::json!(["never", "always", "on-overflow"]));
+    let floating = json["fields"].as_array().unwrap().iter().find(|f| f["id"] == "floating_apps").unwrap();
+    assert_eq!(floating["kind"], "names");
+    assert_eq!(floating["value"], "Raycast.exe, Skry.exe, Scry.exe, Taskmgr.exe");
+}
+
+#[test]
+fn floating_apps_round_trip_preserves_comments_and_rules() {
+    let source = r#"# Keep this note.
+[layout]
+gaps = 8
+[[rules]]
+app_id = "Code.exe"
+window = "force-tiled"
+"#;
+    let config = Config::parse(source).unwrap();
+    let before = values(&config, source);
+    let mut after = before.clone();
+    after[index("floating_apps")] = "Raycast.exe, Example.exe".into();
+
+    let written = apply(source, &before, &after).unwrap();
+    assert!(written.contains("# Keep this note."));
+    assert!(written.contains("force-tiled"));
+    let parsed = Config::parse(&written).unwrap();
+    assert_eq!(parsed.floating_apps, vec!["Raycast.exe".to_string(), "Example.exe".to_string()]);
+    assert_eq!(parsed.rules.len(), 1);
+
+    let cli_text = set(&config, source, &assign(&[("floating_apps", "Another.exe, Last.exe")])).unwrap();
+    let cli_config = Config::parse(&cli_text).unwrap();
+    assert_eq!(cli_config.floating_apps, vec!["Another.exe".to_string(), "Last.exe".to_string()]);
+    assert!(cli_text.contains("# Keep this note."));
+    assert_eq!(cli_config.rules.len(), 1);
 }
 
 #[test]

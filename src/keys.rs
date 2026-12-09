@@ -202,6 +202,7 @@ pub fn default_keys(workspace_names: &[String], mod_value: &str) -> BTreeMap<Str
     bind(format!("{m}-f"), "maximize-column");
     bind(format!("{m}-c"), "center-column");
     bind(format!("{m}-v"), "toggle-floating");
+    bind(format!("{m}-shift-f"), "toggle-float-app");
     bind(format!("{m}-shift-v"), "activate-floating");
     bind(format!("{m}-shift-comma"), "focus-floating previous");
     bind(format!("{m}-shift-period"), "focus-floating next");

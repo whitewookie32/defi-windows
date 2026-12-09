@@ -66,9 +66,17 @@ pub fn is_dialog(class: &str, ex_style: u32) -> bool {
 
 /// Security prompts are presented independently of Defi workspaces.
 pub fn is_system_prompt(app_id: &str) -> bool {
+    let executable = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
     ["consent.exe", "smartscreen.exe", "credentialuibroker.exe"]
         .iter()
-        .any(|name| app_id.eq_ignore_ascii_case(name))
+        .any(|name| executable.eq_ignore_ascii_case(name))
+}
+
+/// Apps in the default floating list that behave like quick-launch overlays.
+/// Their native frames should be preserved as much as possible when raised.
+pub fn is_quick_launch_overlay(app_id: &str) -> bool {
+    let executable = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
+    ["raycast.exe", "skry.exe", "scry.exe"].iter().any(|name| executable.eq_ignore_ascii_case(name))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,8 +129,8 @@ pub fn with_rule(classification: Classification, force_floating: bool, force_til
     match classification {
         Classification::Ignore => Classification::Ignore,
         _ if force_tiling => Classification::Tile,
-        Classification::Skip => Classification::Skip,
         _ if force_floating => Classification::Float,
+        Classification::Skip => Classification::Skip,
         other => other,
     }
 }
