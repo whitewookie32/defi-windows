@@ -23,7 +23,7 @@ fn gapless() -> Space {
 fn workspace_with(windows: &[WindowId], width: f64, space: &Space) -> Workspace {
     let mut ws = Workspace::new("test", WorkspaceKind::Named);
     for &id in windows {
-        insert_new_window(&mut ws, id, ColumnWidth::Fraction(width), true, space);
+        insert_new_window(&mut ws, Column::new(id, ColumnWidth::Fraction(width)), true, space);
     }
     ws
 }
@@ -38,7 +38,7 @@ fn new_windows_add_a_column_after_the_focused_one() {
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
     assert_eq!(ws.focused_column, 2);
     focus_column(&mut ws, Direction::First, &space).unwrap();
-    insert_new_window(&mut ws, 4, ColumnWidth::Fraction(0.5), true, &space);
+    insert_new_window(&mut ws, Column::new(4, ColumnWidth::Fraction(0.5)), true, &space);
     let order: Vec<_> = ws.columns.iter().map(|c| c.windows[0]).collect();
     assert_eq!(order, vec![1, 4, 2, 3]);
     assert_eq!(ws.focused_column, 1);
@@ -48,7 +48,7 @@ fn new_windows_add_a_column_after_the_focused_one() {
 fn unfocused_insertion_keeps_the_selection() {
     let space = space();
     let mut ws = workspace_with(&[1, 2], 0.5, &space);
-    insert_new_window(&mut ws, 3, ColumnWidth::Fraction(0.5), false, &space);
+    insert_new_window(&mut ws, Column::new(3, ColumnWidth::Fraction(0.5)), false, &space);
     assert_eq!(ws.selected_window(), Some(2));
     assert_eq!(ws.columns.len(), 3);
 }

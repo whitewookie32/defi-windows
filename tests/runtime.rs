@@ -382,14 +382,76 @@ fn a_lone_window_fills_the_screen_until_a_second_one_opens() {
     assert!((full.width - (viewport.width - 16.0)).abs() < 1e-6);
 
     let b = desktop.open("b.exe", "B");
-    let strip = desktop.state.space(0).strip().width;
-    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
-    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+    let (left, right) = (desktop.frame_of(a).unwrap(), desktop.frame_of(b).unwrap());
+    assert!((left.x - full.x).abs() < 1e-6, "{left:?}");
+    assert!((right.x + right.width - (full.x + full.width)).abs() < 1e-6, "{right:?}");
+    assert!((left.width - right.width).abs() < 1e-6);
+    assert!((right.x - (left.x + left.width) - 8.0).abs() < 1e-6, "an inner gap between them");
 
     let effects = desktop.state.window_closed(b);
     desktop.apply(&effects);
     let again = desktop.frame_of(a).unwrap();
     assert!((again.width - full.width).abs() < 1e-6 && (again.x - full.x).abs() < 1e-6);
+
+    let b = desktop.open("b.exe", "B");
+    assert!((desktop.frame_of(a).unwrap().width - left.width).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().x - right.x).abs() < 1e-6, "reopening splits the same way");
+}
+
+#[test]
+fn a_second_window_takes_the_space_a_resized_window_leaves() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    desktop.press("mod-left");
+    let frame = desktop.frame_of(a).unwrap();
+    desktop.state.window_resized(a, Rect::new(frame.x, frame.y, 500.0, frame.height));
+    desktop.apply(&Default::default());
+    assert_eq!(desktop.state.active_workspace(0).columns[0].width, defi::layout::ColumnWidth::Pixels(508.0));
+    let (left, right) = (desktop.frame_of(a).unwrap(), desktop.frame_of(b).unwrap());
+    assert!((left.width - 500.0).abs() < 1e-6, "{left:?}");
+    assert!((right.x - (left.x + left.width) - 8.0).abs() < 1e-6, "{right:?}");
+    assert!((right.x + right.width - (1600.0 - 8.0)).abs() < 1e-6, "{right:?}");
+
+    let effects = desktop.state.window_closed(b);
+    desktop.apply(&effects);
+    assert!((desktop.frame_of(a).unwrap().width - (1600.0 - 16.0)).abs() < 1e-6);
+    let c = desktop.open("c.exe", "C");
+    assert!((desktop.frame_of(a).unwrap().width - 500.0).abs() < 1e-6, "the manual width survives");
+    assert!((desktop.frame_of(c).unwrap().x - right.x).abs() < 1e-6);
+}
+
+#[test]
+fn width_commands_start_from_the_split_width_and_keep_their_result() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let strip = desktop.state.space(0).strip().width;
+    desktop.press("mod-r");
+    assert_eq!(desktop.state.active_workspace(0).columns[1].width, defi::layout::ColumnWidth::Fraction(0.66));
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.66 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.34 - 8.0)).abs() < 1e-6, "the other column gives way");
+}
+
+#[test]
+fn three_windows_scroll_at_their_own_widths() {
+    let mut desktop = Desktop::new(Config::default());
+    desktop.open("a.exe", "A");
+    desktop.open("b.exe", "B");
+    let c = desktop.open("c.exe", "C");
+    let strip = desktop.state.space(0).strip().width;
+    assert!((desktop.frame_of(c).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+}
+
+#[test]
+fn a_maximized_column_leaves_the_second_window_its_default_width() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    desktop.press("mod-f");
+    let b = desktop.open("b.exe", "B");
+    let strip = desktop.state.space(0).strip().width;
+    assert!((desktop.frame_of(a).unwrap().width - (strip - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
 }
 
 #[test]

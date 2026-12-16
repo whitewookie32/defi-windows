@@ -150,6 +150,7 @@ pub struct Column {
     pub focused_window: usize,
     pub width: ColumnWidth,
     pub pre_maximized_width: Option<ColumnWidth>,
+    pub automatic_width: bool,
     /// Relative height of each stacked window. `None` splits the column evenly; a
     /// window missing here takes the mean of the others.
     pub window_heights: Option<HashMap<WindowId, f64>>,
@@ -162,8 +163,13 @@ impl Column {
             focused_window: 0,
             width,
             pre_maximized_width: None,
+            automatic_width: false,
             window_heights: None,
         }
+    }
+
+    pub fn automatic(window: WindowId, default_width: f64) -> Column {
+        Column { automatic_width: true, ..Column::new(window, ColumnWidth::Fraction(default_width)) }
     }
 
     pub fn focused_window_id(&self) -> Option<WindowId> {
@@ -309,14 +315,7 @@ impl Space {
 
 // MARK: Columns
 
-pub fn insert_new_window(
-    workspace: &mut Workspace,
-    window: WindowId,
-    width: ColumnWidth,
-    focus_inserted_window: bool,
-    space: &Space,
-) {
-    let column = Column::new(window, width);
+pub fn insert_new_window(workspace: &mut Workspace, column: Column, focus_inserted_window: bool, space: &Space) {
     if workspace.columns.is_empty() {
         workspace.columns.push(column);
         workspace.focused_column = 0;
@@ -659,7 +658,7 @@ pub fn unjoin_focused_window(
     column.focused_window = column.focused_window.min(column.windows.len() - 1);
     workspace.columns.insert(
         insertion,
-        Column::new(window, ColumnWidth::Fraction(space.settings.default_column_width)),
+        Column::automatic(window, space.settings.default_column_width),
     );
     workspace.focused_column = insertion;
     repair_scroll(workspace, space);
@@ -911,13 +910,40 @@ pub fn fills_strip(columns: &[Column], settings: &LayoutSettings) -> bool {
     settings.fill_single_window && columns.len() == 1 && columns[0].windows.len() == 1
 }
 
+fn shared_pixel_widths(columns: &[Column], space: &Space) -> Option<Vec<f64>> {
+    if !space.settings.fill_single_window || columns.len() != 2 {
+        return None;
+    }
+    let strip_width = space.strip().width;
+    let stored = column_pixel_widths(columns, strip_width);
+    let automatic = columns.iter().filter(|column| column.automatic_width).count();
+    if automatic == 0 || stored.iter().sum::<f64>() <= strip_width {
+        return None;
+    }
+    let claimed: f64 = columns.iter().zip(&stored).filter(|(column, _)| !column.automatic_width).map(|(_, width)| width).sum();
+    let share = (strip_width - claimed) / automatic as f64;
+    if share < MINIMUM_LEARNED_WIDTH {
+        return None;
+    }
+    Some(columns.iter().zip(stored).map(|(column, width)| if column.automatic_width { share } else { width }).collect())
+}
+
 /// Column widths in pixels as laid out, with `fill_single_window` applied.
-fn shown_pixel_widths(columns: &[Column], space: &Space) -> Vec<f64> {
+pub fn shown_pixel_widths(columns: &[Column], space: &Space) -> Vec<f64> {
     let strip_width = space.strip().width;
     if fills_strip(columns, &space.settings) {
         return vec![strip_width];
     }
-    column_pixel_widths(columns, strip_width)
+    shared_pixel_widths(columns, space).unwrap_or_else(|| column_pixel_widths(columns, strip_width))
+}
+
+pub fn claim_column_width(workspace: &mut Workspace, index: usize, space: &Space) {
+    let shared = shared_pixel_widths(&workspace.columns, space);
+    let Some(column) = workspace.columns.get_mut(index) else { return };
+    if let Some(widths) = shared.filter(|_| column.automatic_width) {
+        column.width = ColumnWidth::Fraction(widths[index] / space.strip().width);
+    }
+    column.automatic_width = false;
 }
 
 /// Column widths in strip widths.
@@ -1139,6 +1165,7 @@ pub fn expand_column_to_available_width(workspace: &mut Workspace, space: &Space
     let column = &mut workspace.columns[workspace.focused_column];
     column.width = ColumnWidth::Fraction(width);
     column.pre_maximized_width = None;
+    column.automatic_width = false;
     let centered = workspace.scroll_focus.is_some_and(|f| f.window_id == window_id && f.centered);
     workspace.scroll_offset = offset;
     workspace.scroll_focus = Some(ScrollFocus { window_id, centered, pinned: false, held_offset: Some(offset) });

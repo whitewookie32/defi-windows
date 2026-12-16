@@ -54,8 +54,10 @@ executable is in `floating_apps`; choosing it adds or removes the app and update
 its open windows immediately.
 
 A window that is alone on its desktop fills the screen (inside the gaps). When a
-second window opens, both return to their normal widths side by side; when one
-closes again, the remaining window fills the screen again. Turn this off with
+second window opens, the two split the screen side by side; a window you resized
+or set a width for keeps it, and the other takes the space left. When one closes
+again, the remaining window fills the screen again. A third window scrolls the
+strip at the normal widths. Turn this off with
 **A lone window fills the screen** in Settings (`[layout] fill_single_window`).
 
 To start it with Windows, put a shortcut to `defi.exe` in `shell:startup`.

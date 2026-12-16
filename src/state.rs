@@ -250,7 +250,7 @@ impl State {
         } else {
             let ws = &mut self.monitors[mi].workspaces[wi];
             let focus = selected || ws.columns.is_empty();
-            insert_new_window(ws, window, ColumnWidth::Fraction(self.config.layout.default_column_width), focus, &space);
+            insert_new_window(ws, Column::automatic(window, self.config.layout.default_column_width), focus, &space);
             if selected { ws.focused_layer = FocusLayer::Tiled; }
             if let Some(managed) = self.windows.get_mut(&window) { managed.floating_frame = None; }
         }
@@ -465,20 +465,22 @@ impl State {
                 }
             }
         } else {
-            let width = if decision.intrinsic_size {
-                ColumnWidth::Pixels(new.frame.width + horizontal_gaps(&space.settings))
+            let column = if decision.intrinsic_size {
+                Column::new(new.id, ColumnWidth::Pixels(new.frame.width + horizontal_gaps(&space.settings)))
+            } else if let Some(width) = decision.initial_column_width {
+                Column::new(new.id, ColumnWidth::Fraction(width))
             } else {
-                ColumnWidth::Fraction(decision.initial_column_width.unwrap_or(space.settings.default_column_width))
+                Column::automatic(new.id, space.settings.default_column_width)
             };
             if new.at_startup {
-                ws.columns.push(Column::new(new.id, width));
+                ws.columns.push(column);
                 if focus_new {
                     ws.focused_column = ws.columns.len() - 1;
                     ws.focused_layer = FocusLayer::Tiled;
                 }
             } else {
                 let focus_inserted = focus_new || ws.columns.is_empty();
-                insert_new_window(ws, new.id, width, focus_inserted, &space);
+                insert_new_window(ws, column, focus_inserted, &space);
             }
         }
         if follow {
@@ -566,15 +568,13 @@ impl State {
             .map(|(_, rect)| rect);
         let ws = &mut self.monitors[mi].workspaces[wi];
         let (Some(column_index), Some(target)) = (ws.column_of(window), target) else { return effects };
+        let slot = shown_pixel_widths(&ws.columns, &space)[column_index];
         let column = &mut ws.columns[column_index];
         if column.pre_maximized_width.is_none() {
-            let slot = match column.width {
-                ColumnWidth::Fraction(fraction) => space.strip().width * fraction,
-                ColumnWidth::Pixels(width) => width,
-            };
             let learned = (slot + frame.width - target.width).max(MINIMUM_LEARNED_WIDTH);
             if (learned - slot).abs() >= LEARNED_WIDTH_THRESHOLD {
                 column.width = ColumnWidth::Pixels(learned);
+                column.automatic_width = false;
             }
         }
         let count = column.windows.len();
@@ -952,6 +952,7 @@ impl State {
                 }
             }
             Command::CycleWidth(direction) => {
+                self.claim_focused_width(mi, &space);
                 let strip_width = space.strip().width;
                 let extra = self.active_workspace(mi).selected_tiled_window().and_then(|w| self.windows.get(&w)).and_then(|w| w.extra_cycle_width);
                 let mut presets = space.settings.preset_column_widths.clone();
@@ -966,12 +967,14 @@ impl State {
                 }
             }
             Command::MaximizeColumn => {
+                self.claim_focused_width(mi, &space);
                 let default = space.settings.default_column_width;
                 if let Some(column) = self.focused_column_mut(mi) {
                     maximize_column(column, default);
                 }
             }
             Command::SetColumnWidth(change) => {
+                self.claim_focused_width(mi, &space);
                 let (strip_width, gaps) = (space.strip().width, horizontal_gaps(&space.settings));
                 if let Some(column) = self.focused_column_mut(mi) {
                     set_width(column, *change, strip_width, gaps);
@@ -1112,6 +1115,14 @@ impl State {
         effects
     }
 
+    fn claim_focused_width(&mut self, monitor: usize, space: &Space) {
+        let ws = self.active_workspace_mut(monitor);
+        if ws.focused_layer == FocusLayer::Tiled {
+            let index = ws.focused_column;
+            claim_column_width(ws, index, space);
+        }
+    }
+
     fn focused_column_mut(&mut self, monitor: usize) -> Option<&mut Column> {
         let ws = self.active_workspace_mut(monitor);
         if ws.focused_layer == FocusLayer::Floating {
@@ -1160,9 +1171,9 @@ impl State {
         let column = if window_only && ws.columns[index].windows.len() > 1 {
             let source = &ws.columns[index];
             let window = source.focused_window_id()?;
-            let width = source.width;
+            let carried = Column { automatic_width: source.automatic_width, ..Column::new(window, source.width) };
             layout::remove_window(ws, window, &space);
-            Column::new(window, width)
+            carried
         } else {
             let column = ws.columns.remove(index);
             ws.focused_column = ws.focused_column.min(ws.columns.len().saturating_sub(1));
