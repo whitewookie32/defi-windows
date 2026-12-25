@@ -12,7 +12,7 @@ mod ui;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use defi::config::Config;
+use defi::config::{store, Config};
 use defi::settings::{self, FIELDS, Kind};
 use rune::{AppSpec, KeyEvent, TextEdit, Tx};
 
@@ -53,31 +53,9 @@ pub struct App {
     pub status: Status,
 }
 
-/// The file's text, or empty when it does not exist yet.
-fn read(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
-    }
-}
-
-fn load(path: &Path) -> Result<(Config, String), String> {
-    let source = read(path)?;
-    let config = Config::parse(&source).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok((config, source))
-}
-
-fn write(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
-    }
-    std::fs::write(path, text).map_err(|error| format!("Cannot write {}: {error}", path.display()))
-}
-
 impl App {
     fn new() -> App {
-        let (values, status) = match load(config_path()) {
+        let (values, status) = match store::load_with_source(config_path()) {
             Ok((config, source)) => (settings::values(&config, &source), Status::Idle),
             Err(error) => (settings::values(&Config::default(), ""), Status::Error(error)),
         };
@@ -111,13 +89,9 @@ impl App {
     /// Writes what changed since the last load into the file as it is now, so edits made
     /// elsewhere meanwhile stay. Defi notices the file change and reloads.
     pub fn save(&mut self) {
-        let path = config_path();
-        let result = read(path)
-            .and_then(|source| settings::apply(&source, &self.saved, &self.current()))
-            .and_then(|text| write(path, &text).map(|()| text));
-        match result.and_then(|text| Config::parse(&text).map(|config| settings::values(&config, &text))) {
-            Ok(values) => {
-                self.reset_to(values);
+        match store::save_settings(config_path(), &self.saved, &self.current()) {
+            Ok((config, text)) => {
+                self.reset_to(settings::values(&config, &text));
                 self.status = Status::Saved;
             }
             Err(error) => self.status = Status::Error(error),
@@ -164,14 +138,11 @@ fn print_json(value: &serde_json::Value) {
 }
 
 fn cli(path: &Path, get: bool, assignments: &[(String, String)]) -> i32 {
-    let outcome = load(path).and_then(|(config, source)| {
-        if get {
-            return Ok((config, source));
-        }
-        let text = settings::set(&config, &source, assignments)?;
-        write(path, &text)?;
-        Ok((Config::parse(&text)?, text))
-    });
+    let outcome = if get {
+        store::load_with_source(path)
+    } else {
+        store::set_settings(path, assignments)
+    };
     match outcome {
         Ok((config, source)) => {
             let mut json = settings::describe(&config, &source);

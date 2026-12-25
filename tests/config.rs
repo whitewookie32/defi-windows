@@ -66,6 +66,15 @@ workspace = "dev"
 }
 
 #[test]
+fn same_executable_name_trims_case_folds_and_rejects_empty() {
+    assert!(same_executable_name("  Raycast.exe ", "C:\\Tools\\RAYCAST.EXE"));
+    assert!(same_executable_name("/opt/app/Code.exe", "code.exe"));
+    assert!(!same_executable_name("", ""));
+    assert!(!same_executable_name("   ", "   "));
+    assert!(!same_executable_name("C:\\Tools\\", "Tools"));
+}
+
+#[test]
 fn built_in_shortcuts_use_three_layers() {
     let config = Config::default();
     assert_eq!(command_for(&config, "ctrl+alt-left").as_deref(), Some("focus-column left"));

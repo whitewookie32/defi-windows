@@ -1,7 +1,35 @@
 //! The settings window's form: reading values and writing only what changed.
 
-use defi::config::{Config, EXAMPLE_CONFIG};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use defi::config::{store, Config, EXAMPLE_CONFIG};
 use defi::settings::{apply, describe, groups, set, values, FIELDS};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "defi-settings-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn index(key: &str) -> usize {
     FIELDS.iter().position(|f| f.key == key).unwrap()
@@ -146,4 +174,155 @@ fn set_writes_by_id_and_rejects_bad_input() {
     assert!(set(&config, EXAMPLE_CONFIG, &assign(&[("animation.enabled", "maybe")])).is_err());
     assert!(set(&config, EXAMPLE_CONFIG, &assign(&[("layout.center_focused_column", "sometimes")])).is_err());
     assert!(set(&config, EXAMPLE_CONFIG, &assign(&[("layout.gaps", "wide")])).unwrap_err().contains("not a number"));
+}
+
+#[test]
+fn apply_rejects_invalid_toggle_values() {
+    let before = form("");
+    for bad in ["maybe", "yes", "off", "1", ""] {
+        let mut after = before.clone();
+        after[index("fill_single_window")] = bad.into();
+        let error = apply("", &before, &after).unwrap_err();
+        assert!(error.contains("A lone window fills the screen"), "{bad:?} gave {error:?}");
+        assert!(error.contains("true or false"), "{bad:?} gave {error:?}");
+    }
+}
+
+#[test]
+fn store_read_and_load_handle_missing_files_and_real_io_errors() {
+    let dir = TempDir::new("read");
+    let missing = dir.path("missing.toml");
+    assert_eq!(store::read_source(&missing).unwrap(), "");
+    let (config, source) = store::load_with_source(&missing).unwrap();
+    assert_eq!(source, "");
+    assert_eq!(config.mod_value, Config::default().mod_value);
+
+    let read_err = store::read_source(&dir.0).unwrap_err();
+    assert!(read_err.contains("cannot read"), "{read_err}");
+    let load_err = store::load_with_source(&dir.0).unwrap_err();
+    assert!(load_err.contains("cannot read"), "{load_err}");
+
+    let broken = dir.path("broken.toml");
+    std::fs::write(&broken, "[layout\ngaps = 4").unwrap();
+    let parse_err = store::load_with_source(&broken).unwrap_err();
+    assert!(parse_err.contains("broken.toml"), "{parse_err}");
+    assert!(parse_err.contains("invalid TOML"), "{parse_err}");
+}
+
+#[test]
+fn store_write_validated_rejects_invalid_text_without_touching_disk() {
+    let dir = TempDir::new("write");
+    let nested = dir.path("nested/config.toml");
+    assert!(store::write_validated(&nested, "[layout]\ngaps = 999\n").is_err());
+    assert!(!dir.path("nested").exists(), "invalid write must not create parent dirs");
+
+    let existing = dir.path("config.toml");
+    let original = "# Keep me\n[layout]\ngaps = 8\n";
+    std::fs::write(&existing, original).unwrap();
+    assert!(store::write_validated(&existing, "[layout\ngaps =").is_err());
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), original);
+
+    let written = store::write_validated(&nested, "[layout]\ngaps = 12\n").unwrap();
+    assert_eq!(written.layout.gaps, 12.0);
+    assert_eq!(std::fs::read_to_string(&nested).unwrap(), "[layout]\ngaps = 12\n");
+}
+
+#[test]
+fn store_save_and_set_write_minimal_files_and_preserve_comments_and_rules() {
+    let dir = TempDir::new("save-set");
+    let missing = dir.path("nested/config.toml");
+    let before = form("");
+    let mut after = before.clone();
+    after[index("mod")] = "alt".into();
+    let (config, text) = store::save_settings(&missing, &before, &after).unwrap();
+    assert_eq!(config.mod_value, "alt");
+    assert!(!text.contains("[layout]"));
+    assert_eq!(std::fs::read_to_string(&missing).unwrap(), text);
+
+    let set_missing = dir.path("set-missing.toml");
+    let err = store::set_settings(&set_missing, &assign(&[("layout.gaps", "999")])).unwrap_err();
+    assert!(err.contains("layout.gaps"), "{err}");
+    assert!(!set_missing.exists(), "invalid set must not create file");
+
+    let (set_cfg, set_text) = store::set_settings(&set_missing, &assign(&[("layout.gaps", "10")])).unwrap();
+    assert_eq!(set_cfg.layout.gaps, 10.0);
+    assert!(!set_text.contains("[animation]"));
+    assert_eq!(std::fs::read_to_string(&set_missing).unwrap(), set_text);
+
+    let existing = dir.path("existing.toml");
+    let original = "# Keep this comment.\n[layout]\ngaps = 8\n[[rules]]\napp_id = \"Code.exe\"\nwindow = \"force-tiled\"\n";
+    std::fs::write(&existing, original).unwrap();
+    assert!(store::set_settings(&existing, &assign(&[("layout.gaps", "wide")])).is_err());
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), original);
+
+    let (updated, updated_text) = store::set_settings(&existing, &assign(&[("layout.gaps", "14")])).unwrap();
+    assert_eq!(updated.layout.gaps, 14.0);
+    assert!(updated_text.contains("# Keep this comment."));
+    assert!(updated_text.contains("force-tiled"));
+    assert_eq!(updated.rules.len(), 1);
+
+    let dir_err = store::save_settings(&dir.0, &before, &after).unwrap_err();
+    assert!(dir_err.contains("cannot read"), "{dir_err}");
+}
+
+#[test]
+fn store_persist_floating_apps_writes_minimal_file_and_deduplicates_names() {
+    let dir = TempDir::new("floating");
+    let missing = dir.path("missing.toml");
+    let saved = store::persist_floating_apps(&missing, &["  Alpha.exe  ".into(), "alpha.exe".into(), "   ".into()]).unwrap();
+    assert_eq!(saved.floating_apps, vec!["Alpha.exe"]);
+    let raw = std::fs::read_to_string(&missing).unwrap();
+    assert!(!raw.contains("[layout]"));
+    assert!(!raw.contains("[[rules]]"));
+
+    let existing = dir.path("existing.toml");
+    let original = "# Keep comment\nfloating_apps = [\"  KeepMe.exe \", \"KEEPME.EXE\", \"RemoveMe.exe\"]\n[layout]\ngaps = 8\n[[rules]]\napp_id = \"Code.exe\"\nwindow = \"force-tiled\"\n";
+    std::fs::write(&existing, original).unwrap();
+    let updated = store::persist_floating_apps(
+        &existing,
+        &[" C:\\Tools\\keepme.exe ".into(), "NewApp.exe".into(), "newapp.exe".into(), "".into()],
+    )
+    .unwrap();
+    assert_eq!(updated.floating_apps.len(), 2);
+    assert!(updated.is_floating_app("keepme.exe"));
+    assert!(updated.is_floating_app("NewApp.exe"));
+    assert!(!updated.is_floating_app("RemoveMe.exe"));
+    let updated_raw = std::fs::read_to_string(&existing).unwrap();
+    assert!(updated_raw.contains("# Keep comment"));
+    assert!(updated_raw.contains("force-tiled"));
+    assert_eq!(updated.rules.len(), 1);
+
+    let cleared = store::persist_floating_apps(&existing, &[]).unwrap();
+    assert!(cleared.floating_apps.is_empty());
+    let reloaded = Config::load(&existing).unwrap();
+    assert!(reloaded.floating_apps.is_empty());
+
+    let invalid = dir.path("invalid.toml");
+    let bad = "[layout]\ngaps = 999\n";
+    std::fs::write(&invalid, bad).unwrap();
+    assert!(store::persist_floating_apps(&invalid, &["Alpha.exe".into()]).is_err());
+    assert_eq!(std::fs::read_to_string(&invalid).unwrap(), bad);
+
+    let broken = dir.path("broken.toml");
+    let broken_raw = "[layout\ngaps = 4";
+    std::fs::write(&broken, broken_raw).unwrap();
+    assert!(store::persist_floating_apps(&broken, &["Alpha.exe".into()]).is_err());
+    assert_eq!(std::fs::read_to_string(&broken).unwrap(), broken_raw);
+}
+
+#[test]
+fn store_ensure_starter_file_creates_minimal_pointer_without_overwriting() {
+    let dir = TempDir::new("starter");
+    let starter = dir.path("nested/config.toml");
+    store::ensure_starter_file(&starter).unwrap();
+    let created = std::fs::read_to_string(&starter).unwrap();
+    assert!(created.contains("config.example.toml"), "{created}");
+    assert!(created.len() < EXAMPLE_CONFIG.len());
+    assert!(!created.contains("[layout]"));
+    Config::parse(&created).unwrap();
+
+    let custom = "# User config\n[layout]\ngaps = 12\n";
+    std::fs::write(&starter, custom).unwrap();
+    store::ensure_starter_file(&starter).unwrap();
+    assert_eq!(std::fs::read_to_string(&starter).unwrap(), custom);
 }

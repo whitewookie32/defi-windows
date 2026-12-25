@@ -170,9 +170,12 @@ this.
 ### Config
 
 Defi reads `%APPDATA%\defi\config.toml` and reloads it when it changes; an invalid
-file keeps the last valid configuration and shows the error in a notification. Run
-`defi --print-default-config` for a starting file, or use **Open config file** in the
-tray menu, which creates it from the example when missing. Use another file with
+file keeps the last valid configuration and shows the error in a notification. Saving
+settings or toggling a floating app against a missing config writes a minimal
+`config.toml` containing only the changed keys. **Open config file** creates a minimal
+starter `config.toml` when missing, pointing to `config.example.toml` in the install
+directory for the full commented reference (also printed by
+`defi --print-default-config`). Use another file with
 `defi --config path\to\config.toml`, and validate one with `defi --check-config`.
 
 ```toml

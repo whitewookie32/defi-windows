@@ -86,6 +86,10 @@ fn sidebar(s: &App, k: &Kit) -> El {
             Button::new("Open config file")
                 .variant(ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    if let Err(error) = defi::config::store::ensure_starter_file(config_path()) {
+                        s.status = Status::Error(error);
+                        return;
+                    }
                     if let Err(error) = tx.open_path(config_path()) {
                         s.status = Status::Error(format!("Cannot open {}: {error:?}", config_path().display()));
                     }
@@ -208,7 +212,7 @@ fn control(s: &App, k: &Kit, i: usize, field: &Field) -> El {
         _ => {
             let placeholder = match field.kind {
                 Kind::Suggest(options) => options.first().copied().unwrap_or(""),
-                Kind::Numbers => "0.33, 0.5, 0.67",
+                Kind::Numbers => "0.33, 0.5, 0.66, 0.8",
                 Kind::Names if field.key == "floating_apps" => "Raycast.exe, Skry.exe, Scry.exe, Taskmgr.exe",
                 Kind::Names => "main, web, chat",
                 _ => "",
