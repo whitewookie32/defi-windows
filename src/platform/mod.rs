@@ -3,6 +3,7 @@
 //! windows; a notification-area icon pauses and quits. Everything decides through
 //! [`State`], so the behaviour is the one the unit tests check.
 
+mod rail;
 mod settings;
 mod tray;
 mod win;
@@ -45,6 +46,8 @@ const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_CYCLE: u32 = WM_APP + 3;
 /// `defi-settings.exe` failed: open the native settings window instead.
 const WM_APP_NATIVE_SETTINGS: u32 = WM_APP + 4;
+/// Hover or click activity from a native Window Rail overlay.
+const WM_APP_RAIL: u32 = WM_APP + 5;
 /// One notch of a mouse wheel; touchpads send smaller steps that add up to it.
 const WHEEL_DELTA: i32 = 120;
 
@@ -126,6 +129,7 @@ struct App {
     mouse_hook: Option<HHOOK>,
     hotkeys: Vec<Command>,
     tray: Tray,
+    rail: rail::RailOverlays,
     animator: Animator,
     last_close: Option<Instant>,
     hover: Option<(WindowId, Instant)>,
@@ -178,6 +182,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         mouse_hook: None,
         hotkeys: Vec::new(),
         tray: Tray::new(window, WM_APP_TRAY),
+        rail: rail::RailOverlays::new(),
         animator: Animator {
             shown: HashMap::new(),
             targets: HashMap::new(),
@@ -285,6 +290,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             });
         }
         WM_APP_NATIVE_SETTINGS => with_app(|app| queue_ui(UiAction::NativeSettings(app.config_path.clone()))),
+        WM_APP_RAIL => with_app(|app| app.drain_rail_actions()),
         WM_DISPLAYCHANGE => with_app(|app| app.schedule_monitors()),
         WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => with_app(|app| app.schedule_monitors()),
         WM_DPICHANGED => with_app(|app| app.schedule_monitors()),
@@ -638,7 +644,7 @@ impl App {
                     self.apply(effects);
                 }
             }
-            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
                 if !managed {
                     if let Some(new) = self.describe(id, win::foreground() == Some(id), false) {
                         let effects = self.state.window_opened(new);
@@ -646,7 +652,25 @@ impl App {
                     }
                 }
             }
-            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_SYSTEM_MINIMIZESTART => {
+            EVENT_SYSTEM_MINIMIZEEND => {
+                if managed {
+                    if self.state.windows.get(&id).is_some_and(|w| w.minimized) {
+                        let effects = self.state.window_restored(id);
+                        self.apply(effects);
+                    }
+                } else if let Some(new) = self.describe(id, win::foreground() == Some(id), false) {
+                    let effects = self.state.window_opened(new);
+                    self.apply(effects);
+                }
+            }
+            EVENT_SYSTEM_MINIMIZESTART => {
+                if managed {
+                    self.animator.forget(id);
+                    let effects = self.state.window_minimized(id);
+                    self.apply(effects);
+                }
+            }
+            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => {
                 if managed {
                     self.last_close = Some(Instant::now());
                     self.animator.forget(id);
@@ -736,6 +760,9 @@ impl App {
             let floating_apps = self.state.config.floating_apps.clone();
             self.persist_floating_apps(&floating_apps);
         }
+        if let Some(window) = effects.restore {
+            win::restore(win::hwnd(window));
+        }
         if effects.relayout {
             self.relayout(true);
         }
@@ -770,6 +797,8 @@ impl App {
             unsafe {
                 let _ = DestroyWindow(self.window);
             }
+        } else {
+            self.sync_rail();
         }
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if self.paused { " (paused)" } else { "" }));
     }
@@ -884,7 +913,36 @@ impl App {
             self.relayout(true);
         }
         self.update_mouse_hook();
+        self.sync_rail();
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if paused { " (paused)" } else { "" }));
+    }
+
+    fn sync_rail(&mut self) {
+        self.rail.sync(&self.state, self.paused);
+    }
+
+    fn drain_rail_actions(&mut self) {
+        while let Some(action) = rail::take_action() {
+            if self.paused {
+                continue;
+            }
+            match action {
+                rail::RailAction::Hover { hwnd, expanded } => {
+                    if self.rail.set_expanded(hwnd, expanded) {
+                        self.sync_rail();
+                    }
+                }
+                rail::RailAction::Click { hwnd, window } => {
+                    let collapsed = self.rail.set_expanded(hwnd, false);
+                    if let Some(window) = window {
+                        let effects = self.state.activate_from_rail(window);
+                        self.apply(effects);
+                    } else if collapsed {
+                        self.sync_rail();
+                    }
+                }
+            }
+        }
     }
 
     /// After a pause: forget windows that are gone and adopt ones that appeared.
@@ -893,7 +951,8 @@ impl App {
         for id in known {
             let window = win::hwnd(id);
             let traits = win::traits(window);
-            if !win::is_window(id) || classify(&traits) == Classification::Ignore {
+            let minimized = self.state.windows.get(&id).is_some_and(|w| w.minimized);
+            if !win::is_window(id) || (!minimized && classify(&traits) == Classification::Ignore) {
                 self.animator.forget(id);
                 self.state.window_closed(id);
             }
@@ -927,6 +986,8 @@ impl App {
         self.state.set_monitors(monitors);
         if !self.paused {
             self.relayout(true);
+        } else {
+            self.sync_rail();
         }
     }
 
@@ -1017,6 +1078,7 @@ impl App {
             }
             self.push_frames(frames);
             self.stop_animation();
+            self.sync_rail();
             return;
         }
         if !self.animator.running {
@@ -1029,6 +1091,7 @@ impl App {
             }
         }
         self.tick();
+        self.sync_rail();
     }
 
     /// One animation frame: positions follow the spring, sizes change at once so apps
@@ -1125,6 +1188,7 @@ impl App {
                 let _ = UnhookWinEvent(hook);
             }
         }
+        self.rail.destroy();
         self.tray.remove();
     }
 }
