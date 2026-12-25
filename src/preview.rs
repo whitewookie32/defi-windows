@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::geometry::Rect;
-use crate::layout::{column_strip_widths, FocusLayer, WindowId};
+use crate::layout::{FocusLayer, WindowId};
 use crate::state::State;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -274,7 +274,7 @@ fn draw_hud(canvas: &mut Canvas, state: &State, taskbar: Rect) {
     // Strip map: every column of the active workspace, and the viewport over it.
     let ws = state.active_workspace(mi);
     let space = state.space(mi);
-    let widths = column_strip_widths(&ws.columns, &space);
+    let widths = ws.column_strip_widths(&space);
     let total: f64 = widths.iter().sum::<f64>().max(1.0);
     let map = Rect::new(x + 16.0, top, (HUD_WIDTH - 16.0 - x).max(120.0), 26.0);
     let unit = map.width / (total.max(ws.scroll_offset + 1.0) - ws.scroll_offset.min(0.0));

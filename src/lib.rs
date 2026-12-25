@@ -13,7 +13,6 @@ pub mod geometry;
 pub mod keys;
 pub mod layout;
 pub mod logging;
-pub mod parking;
 pub mod preview;
 pub mod selftest;
 pub mod settings;
