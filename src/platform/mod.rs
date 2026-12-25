@@ -142,6 +142,11 @@ pub fn alert(text: &str) {
     win::message_box(text, "Defi", MB_OK | MB_ICONWARNING);
 }
 
+/// Returns connected Windows display metadata for external crates such as `defi-settings`.
+pub fn monitors() -> Vec<crate::state::MonitorInfo> {
+    win::monitors()
+}
+
 pub fn run(config_path: PathBuf) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

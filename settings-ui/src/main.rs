@@ -7,6 +7,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod studio;
 mod ui;
 
 use std::path::{Path, PathBuf};
@@ -25,15 +26,21 @@ const HELP: &str = "usage: defi-settings [--config PATH] [--get | --set ID=VALUE
 window flags (Rune's, for driving the window with no screen):
   --snap out.png    render the window to a PNG       --tree out.json   its element tree as JSON
   --script in.json  replay taps, typing and keys     --scene GROUP     open on a group:
-                    general, layout, mouse, animation, workspaces, shortcuts
+                    general, layout, mouse, animation, workspaces, shortcuts, studio
   --theme dark|light, --size WxH, --at SECONDS
-  A control's key is its setting's id (layout.gaps); the sidebar's are group-NAME,
-  and the buttons are save, revert and open-file.";
+  A control's key is its setting's id (layout.gaps); the sidebar's are group-NAME
+  (including group-studio), and the buttons are save, revert and open-file.";
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn config_path() -> &'static Path {
     PATH.get().expect("config path is set before the window opens")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Settings(usize),
+    Studio,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,24 +51,49 @@ pub enum Status {
 }
 
 pub struct App {
-    pub group: usize,
+    pub page: Page,
     /// The values as last loaded or saved, one per field.
     pub saved: Vec<String>,
     /// Toggle and choice values; the text fields keep theirs in `edits`.
     pub values: Vec<String>,
     pub edits: Vec<TextEdit>,
+    pub studio: studio::StudioState,
     pub status: Status,
 }
 
 impl App {
     fn new() -> App {
-        let (values, status) = match store::load_with_source(config_path()) {
-            Ok((config, source)) => (settings::values(&config, &source), Status::Idle),
-            Err(error) => (settings::values(&Config::default(), ""), Status::Error(error)),
+        let live_monitors = {
+            #[cfg(windows)]
+            {
+                defi::platform::monitors()
+            }
+            #[cfg(not(windows))]
+            {
+                Vec::new()
+            }
         };
-        let mut app = App { group: 0, saved: Vec::new(), values: Vec::new(), edits: Vec::new(), status };
+        let (config, source, status) = match store::load_with_source(config_path()) {
+            Ok((config, source)) => (config, source, Status::Idle),
+            Err(error) => (Config::default(), String::new(), Status::Error(error)),
+        };
+        let values = settings::values(&config, &source);
+        let studio = studio::StudioState::new(config, live_monitors);
+        let mut app = App {
+            page: Page::Settings(0),
+            saved: Vec::new(),
+            values: Vec::new(),
+            edits: Vec::new(),
+            studio,
+            status,
+        };
         app.reset_to(values);
         app
+    }
+
+    pub fn open_studio_scene(&mut self) {
+        self.page = Page::Studio;
+        self.studio.use_simulated_displays();
     }
 
     fn reset_to(&mut self, values: Vec<String>) {
@@ -86,10 +118,56 @@ impl App {
         self.current().iter().zip(&self.saved).any(|(now, was)| now.trim() != was.trim())
     }
 
+    pub fn any_dirty(&self) -> bool {
+        self.dirty() || self.studio.dirty()
+    }
+
     /// Writes what changed since the last load into the file as it is now, so edits made
     /// elsewhere meanwhile stay. Defi notices the file change and reloads.
     pub fn save(&mut self) {
-        match store::save_settings(config_path(), &self.saved, &self.current()) {
+        let mut wrote = false;
+        if self.dirty() {
+            match store::save_settings(config_path(), &self.saved, &self.current()) {
+                Ok((config, text)) => {
+                    self.reset_to(settings::values(&config, &text));
+                    self.studio.config = config;
+                    wrote = true;
+                }
+                Err(error) => {
+                    self.status = Status::Error(error);
+                    return;
+                }
+            }
+        }
+        if self.studio.dirty() {
+            match self.studio.persist_drafts(config_path()) {
+                Ok((config, text)) => {
+                    self.reset_to(settings::values(&config, &text));
+                    wrote = true;
+                }
+                Err(error) => {
+                    self.status = Status::Error(error);
+                    return;
+                }
+            }
+        }
+        if wrote {
+            self.status = Status::Saved;
+        }
+    }
+
+    pub fn save_layout(&mut self) {
+        match self.studio.save_named_layout(config_path()) {
+            Ok((config, text)) => {
+                self.reset_to(settings::values(&config, &text));
+                self.status = Status::Saved;
+            }
+            Err(error) => self.status = Status::Error(error),
+        }
+    }
+
+    pub fn activate_layout(&mut self, name: &str) {
+        match self.studio.activate_layout(config_path(), name) {
             Ok((config, text)) => {
                 self.reset_to(settings::values(&config, &text));
                 self.status = Status::Saved;
@@ -101,6 +179,7 @@ impl App {
     pub fn revert(&mut self) {
         let saved = self.saved.clone();
         self.reset_to(saved);
+        self.studio.revert();
         self.status = Status::Idle;
     }
 
@@ -192,19 +271,20 @@ fn main() {
         init: App::new,
         view: ui::view,
         scenes: &[
-            ("general", |s| s.group = group("General")),
-            ("layout", |s| s.group = group("Layout")),
-            ("mouse", |s| s.group = group("Mouse")),
-            ("animation", |s| s.group = group("Animation")),
-            ("workspaces", |s| s.group = group("Workspaces")),
-            ("shortcuts", |s| s.group = group("Shortcuts")),
+            ("general", |s| s.page = Page::Settings(group("General"))),
+            ("layout", |s| s.page = Page::Settings(group("Layout"))),
+            ("mouse", |s| s.page = Page::Settings(group("Mouse"))),
+            ("animation", |s| s.page = Page::Settings(group("Animation"))),
+            ("workspaces", |s| s.page = Page::Settings(group("Workspaces"))),
+            ("shortcuts", |s| s.page = Page::Settings(group("Shortcuts"))),
+            ("studio", |s| s.open_studio_scene()),
             ("edited", |s| {
-                s.group = group("Layout");
+                s.page = Page::Settings(group("Layout"));
                 let i = FIELDS.iter().position(|f| f.id() == "layout.gaps").unwrap_or(0);
                 s.edits[i] = TextEdit::new("12");
             }),
             ("error", |s| {
-                s.group = group("Layout");
+                s.page = Page::Settings(group("Layout"));
                 let i = FIELDS.iter().position(|f| f.id() == "layout.gaps").unwrap_or(0);
                 s.edits[i] = TextEdit::new("wide");
                 s.save();

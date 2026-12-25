@@ -13,7 +13,7 @@ This directory is the maintained source for verifying user-facing behavior of `d
 ## Driving conventions
 
 - Treat every command and Rune key as literal.
-- In `defi-settings --script`, target controls by their stable element keys (`group-general`, `group-layout`, `group-mouse`, `group-animation`, `group-workspaces`, `group-shortcuts`, `<section>.<key>`, `save`, `revert`, `open-file`, `scroll`), not pixel coordinates.
+- In `defi-settings --script`, target controls by their stable element keys (`group-general`, `group-layout`, `group-mouse`, `group-animation`, `group-workspaces`, `group-shortcuts`, `group-studio`, `<section>.<key>`, `studio-*`, `save`, `revert`, `open-file`, `scroll`), not pixel coordinates.
 - Confirm any config mutation through a second read-only view (`defi-settings --get` and `defi --check-config`).
 - Do not delete `"$PROOF_DIR"` during cleanup.
 
@@ -30,6 +30,7 @@ Each feature file starts with an H1 title and one summary paragraph, followed by
 ## Features
 
 - [Settings UI](./settings-ui.md) covers headless Rune navigation, editing, validation errors, revert, and saving `config.toml`.
+- [Layout Studio](./layout-studio.md) covers the visual display preview, Display Fill and split controls, dock/undock scoping, and Saved Layouts.
 - [Settings CLI](./settings-cli.md) covers `--get`, `--set`, error reporting, and TOML comment/rule preservation.
 - [Layout self-test and preview](./layout-self-test.md) covers `--self-test` and `--screenshot` against the simulated 1600x900 desktop.
 - [Config validation](./config-validation.md) covers `--print-default-config` and `--check-config` for valid and invalid TOML inputs.
