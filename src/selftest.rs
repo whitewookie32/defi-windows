@@ -93,6 +93,9 @@ pub fn run() -> Report {
     passed &= maximized == ColumnWidth::Fraction(1.0);
     details.push(format!("maximize-column -> {maximized:?}"));
     desktop.press("mod-f");
+    // Three columns auto-share the strip, so widen the middle column to 0.80 to push column 4 off-screen.
+    desktop.press("mod-equal");
+    desktop.press("mod-equal");
     desktop.press("mod-home");
     desktop.animate(60);
     let parked = desktop.is_parked(fourth);

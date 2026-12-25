@@ -56,6 +56,12 @@ pub struct LayoutConfig {
     pub always_center_single_column: bool,
     /// A lone window fills the screen until a second one opens beside it.
     pub fill_single_window: bool,
+    /// Percentage of a monitor's usable width allocated to two or more columns.
+    pub fill_percent: f64,
+    /// Share of the strip given to the first of two automatic columns.
+    pub two_window_split: f64,
+    /// Share of the strip given to the center of three automatic columns.
+    pub three_window_center: f64,
     pub gaps: f64,
     pub outer_top_gap: Option<f64>,
     pub outer_right_gap: Option<f64>,
@@ -77,6 +83,9 @@ impl Default for LayoutConfig {
             center_focused_column: "never".into(),
             always_center_single_column: false,
             fill_single_window: true,
+            fill_percent: 100.0,
+            two_window_split: 0.50,
+            three_window_center: 0.60,
             gaps: 8.0,
             outer_top_gap: None,
             outer_right_gap: None,
@@ -215,6 +224,23 @@ pub struct RuleDecision {
     pub include_initial_width_in_cycle: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DisplayLayoutConfig {
+    pub fill_percent: Option<f64>,
+    pub two_window_split: Option<f64>,
+    pub three_window_center: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedLayoutConfig {
+    pub name: String,
+    pub setup: String,
+    pub active: bool,
+    pub displays: BTreeMap<String, DisplayLayoutConfig>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct RawConfig {
@@ -226,6 +252,8 @@ pub(super) struct RawConfig {
     pub keys: BTreeMap<String, String>,
     pub input: InputConfig,
     pub layout: LayoutConfig,
+    pub displays: BTreeMap<String, DisplayLayoutConfig>,
+    pub saved_layouts: Vec<SavedLayoutConfig>,
     pub animation: AnimationConfig,
     pub overview: OverviewConfig,
     pub decorations: DecorationsConfig,
@@ -253,6 +281,8 @@ pub struct Config {
     pub floating_apps: Vec<String>,
     pub input: InputConfig,
     pub layout: LayoutConfig,
+    pub displays: BTreeMap<String, DisplayLayoutConfig>,
+    pub saved_layouts: Vec<SavedLayoutConfig>,
     pub animation: AnimationConfig,
     pub overview: OverviewConfig,
     pub decorations: DecorationsConfig,

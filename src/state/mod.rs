@@ -16,7 +16,7 @@ pub use types::{
 
 use std::collections::HashMap;
 
-use crate::config::{Config, DYNAMIC_WORKSPACE_PREFIX};
+use crate::config::{display_setup_key_from_names, Config, DYNAMIC_WORKSPACE_PREFIX};
 use crate::geometry::Rect;
 use crate::layout::{Space, WindowId, Workspace, WorkspaceKind};
 
@@ -47,6 +47,7 @@ impl State {
             let index = by_position.or(by_id).unwrap_or(primary);
             monitors[index].workspaces.push(Workspace::new(name.clone(), WorkspaceKind::Named));
         }
+        let active_saved_layouts = active_saved_layouts_from_config(&config);
         let mut state = State {
             config,
             monitors,
@@ -55,6 +56,7 @@ impl State {
             focused_window: None,
             previous_window: None,
             departed: Vec::new(),
+            active_saved_layouts,
             next_ordinary: 1,
         };
         for index in 0..state.monitors.len() {
@@ -75,6 +77,7 @@ impl State {
     /// A reloaded config keeps workspaces, focus, widths and scroll positions; named
     /// workspaces it adds start on the primary monitor.
     pub fn set_config(&mut self, config: Config) {
+        self.active_saved_layouts = active_saved_layouts_from_config(&config);
         self.config = config;
         self.reevaluate_windows();
         let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
@@ -108,9 +111,17 @@ impl State {
         let top = layout.reserved_top * info.scale;
         let bottom = layout.reserved_bottom * info.scale;
         let work = info.work_area;
+        let setup = self.display_setup_key();
+        let active_name = self.active_saved_layouts.get(&setup).map(String::as_str);
+        let (fill_percent, two_window_split, three_window_center) =
+            self.config.resolve_display_layout(&setup, active_name, &info.name);
+        let mut settings = self.config.layout_settings();
+        settings.display_fill_percent = fill_percent;
+        settings.two_window_split = two_window_split;
+        settings.three_window_center = three_window_center;
         Space {
             viewport: Rect::new(work.x, work.y + top, work.width, (work.height - top - bottom).max(1.0)),
-            settings: self.config.layout_settings().scaled(info.scale),
+            settings: settings.scaled(info.scale),
         }
     }
 
@@ -275,4 +286,17 @@ impl State {
         }
         lines.join("\n")
     }
+}
+
+fn active_saved_layouts_from_config(config: &Config) -> HashMap<String, String> {
+    let mut active = HashMap::new();
+    for layout in &config.saved_layouts {
+        if layout.active {
+            let key = display_setup_key_from_names(layout.setup.split('+'));
+            if !key.is_empty() {
+                active.insert(key, layout.name.trim().to_string());
+            }
+        }
+    }
+    active
 }

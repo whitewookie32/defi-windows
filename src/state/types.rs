@@ -109,6 +109,8 @@ pub struct State {
     pub focused_window: Option<WindowId>,
     pub previous_window: Option<WindowId>,
     pub departed: Vec<DepartedMonitor>,
+    /// Active **Saved Layout** name keyed by canonical **Display Setup** key.
+    pub active_saved_layouts: HashMap<String, String>,
     pub(super) next_ordinary: u64,
 }
 

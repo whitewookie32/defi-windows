@@ -544,3 +544,179 @@ fn the_spring_settles_on_its_target() {
     }
     assert_eq!(rect.rect(), target);
 }
+
+#[test]
+fn display_fill_applies_to_multi_column_strips_and_bypasses_lone_windows() {
+    let settings = LayoutSettings {
+        display_fill_percent: 80.0,
+        two_window_split: 0.60,
+        three_window_center: 0.60,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings };
+
+    // Lone window fills 100% of full strip (outer gaps 8 px on each side), bypassing 80% Display Fill.
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    let lone = frame(&ws, &space, 1);
+    assert!((lone.x - 8.0).abs() < 1e-9, "{lone:?}");
+    assert!((lone.right() - 992.0).abs() < 1e-9, "{lone:?}");
+
+    // Two automatic columns fill the centered 80% strip (width 793.6, x 103.2) split 60/40.
+    // Full strip: [4.0, 996.0], width 992.0; 80% strip: [103.2, 896.8], width 793.6.
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    let (left, right) = (frame(&ws, &space, 1), frame(&ws, &space, 2));
+    assert!((left.x - 107.2).abs() < 1e-9, "{left:?}");
+    assert!((right.right() - 892.8).abs() < 1e-9, "{right:?}");
+    assert!((right.x - left.right() - 8.0).abs() < 1e-9, "{left:?} {right:?}");
+    let left_slot = left.width + 8.0;
+    let right_slot = right.width + 8.0;
+    assert!((left_slot / (left_slot + right_slot) - 0.60).abs() < 1e-9);
+    assert!((right_slot / (left_slot + right_slot) - 0.40).abs() < 1e-9);
+}
+
+#[test]
+fn three_automatic_columns_fill_20_60_20_and_preserve_manual_widths() {
+    let mut settings = LayoutSettings {
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        three_window_center: 0.60,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: settings.clone() };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    ws.insert_column(Column::automatic(3, 0.8), true, &space);
+    assert!((frame(&ws, &space, 1).width - 200.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 600.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).width - 200.0).abs() < 1e-9);
+    assert_eq!(ws.scroll_offset, 0.0);
+
+    // Custom center share 0.50 -> 25/50/25.
+    settings.three_window_center = 0.50;
+    let custom_space = Space { viewport: space.viewport, settings: settings.clone() };
+    assert!((frame(&ws, &custom_space, 1).width - 250.0).abs() < 1e-9);
+    assert!((frame(&ws, &custom_space, 2).width - 500.0).abs() < 1e-9);
+    assert!((frame(&ws, &custom_space, 3).width - 250.0).abs() < 1e-9);
+
+    // Resizing column 1 to 300 px keeps it manual; columns 2 and 3 split the remaining 700 px
+    // proportionally to their target weights (0.60 : 0.20 = 3 : 1 -> 525 and 175).
+    let first = frame(&ws, &space, 1);
+    ws.learn_window_resize(1, Rect::new(first.x, first.y, 300.0, first.height), &space);
+    assert!((frame(&ws, &space, 1).width - 300.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 525.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).width - 175.0).abs() < 1e-9);
+
+    // Resizing column 1 to 900 px leaves less than MINIMUM_LEARNED_WIDTH for the sides, so
+    // automatic columns fall back to stored widths instead of collapsing below 80 px.
+    let first = frame(&ws, &space, 1);
+    ws.learn_window_resize(1, Rect::new(first.x, first.y, 900.0, first.height), &space);
+    assert!((frame(&ws, &space, 1).width - 900.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 800.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).width - 800.0).abs() < 1e-9);
+}
+
+#[test]
+fn display_fill_scales_proportionally_across_dpi_and_four_columns_scroll() {
+    let base = LayoutSettings {
+        display_fill_percent: 80.0,
+        two_window_split: 0.50,
+        ..Default::default()
+    };
+    let s1 = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: base.scaled(1.0) };
+    let s15 = Space { viewport: Rect::new(0.0, 0.0, 1500.0, 1200.0), settings: base.scaled(1.5) };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &s1);
+    ws.insert_column(Column::automatic(2, 0.8), true, &s1);
+    let (a1, b1) = (frame(&ws, &s1, 1), frame(&ws, &s1, 2));
+    let (a15, b15) = (frame(&ws, &s15, 1), frame(&ws, &s15, 2));
+    assert!((a15.x - a1.x * 1.5).abs() < 1e-9);
+    assert!((a15.width - a1.width * 1.5).abs() < 1e-9);
+    assert!((b15.x - b1.x * 1.5).abs() < 1e-9);
+    assert!((b15.width - b1.width * 1.5).abs() < 1e-9);
+
+    // Adding two more columns (4 total) scrolls horizontally at default_column_width inside the 80% strip.
+    ws.insert_column(Column::automatic(3, 0.8), true, &s1);
+    ws.insert_column(Column::automatic(4, 0.8), true, &s1);
+    let strip_width = 992.0 * 0.8;
+    assert!((frame(&ws, &s1, 4).width - (strip_width * 0.8 - 8.0)).abs() < 1e-9);
+    assert!(ws.scroll_offset > 2.0);
+}
+
+#[test]
+fn display_fill_and_learn_resize_agree_on_centered_strip() {
+    let settings = LayoutSettings {
+        display_fill_percent: 80.0,
+        two_window_split: 0.50,
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    // Centered 80% strip is [100, 900]; each column starts at 400 px.
+    let left = frame(&ws, &space, 1);
+    assert!((left.x - 100.0).abs() < 1e-9);
+    assert!((left.width - 400.0).abs() < 1e-9);
+
+    // Resizing col 1 to 300 px leaves 500 px for col 2 inside the centered strip.
+    ws.learn_window_resize(1, Rect::new(left.x, left.y, 300.0, left.height), &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Pixels(300.0));
+    assert!((frame(&ws, &space, 1).width - 300.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 500.0).abs() < 1e-9);
+}
+
+#[test]
+fn display_fill_enforces_minimum_usable_width_on_narrow_viewports() {
+    let settings = LayoutSettings {
+        display_fill_percent: 40.0,
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        ..Default::default()
+    };
+    // 40% of 300 = 120, clamped up to MINIMUM_LEARNED_WIDTH * 2 = 160 for 2 columns.
+    let space = Space { viewport: Rect::new(0.0, 0.0, 300.0, 600.0), settings };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    let (a, b) = (frame(&ws, &space, 1), frame(&ws, &space, 2));
+    assert!((a.x - 70.0).abs() < 1e-9, "{a:?}");
+    assert!((a.width - 80.0).abs() < 1e-9, "{a:?}");
+    assert!((b.width - 80.0).abs() < 1e-9, "{b:?}");
+}
+
+#[test]
+fn two_automatic_columns_fill_the_strip_even_when_default_width_sum_is_below_one() {
+    let settings = LayoutSettings {
+        default_column_width: 0.40,
+        two_window_split: 0.65,
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.40), true, &space);
+    ws.insert_column(Column::automatic(2, 0.40), true, &space);
+    assert!((frame(&ws, &space, 1).width - 650.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 350.0).abs() < 1e-9);
+}

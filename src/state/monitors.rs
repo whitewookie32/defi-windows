@@ -1,8 +1,25 @@
+use crate::config::display_setup_key_from_names;
 use crate::layout::{Direction, Workspace, WorkspaceKind};
 
 use super::types::{DepartedMonitor, Monitor, MonitorInfo, State};
 
 impl State {
+    /// Canonical key for the currently connected **Display Setup**.
+    pub fn display_setup_key(&self) -> String {
+        display_setup_key_from_names(self.monitors.iter().map(|m| m.info.name.as_str()))
+    }
+
+    /// Switches the active **Saved Layout** for the current **Display Setup** without
+    /// modifying presets belonging to other setups.
+    pub fn activate_saved_layout(&mut self, name: &str) -> bool {
+        let setup = self.display_setup_key();
+        let Some(selected) = self.config.find_saved_layout(&setup, Some(name)).map(|l| l.name.trim().to_string()) else {
+            return false;
+        };
+        self.active_saved_layouts.insert(setup, selected);
+        self.repair_all();
+        true
+    }
     /// Displays came or went: surviving monitors keep their workspaces, and the
     /// workspaces of a vanished one move to the primary monitor.
     /// The monitors changed. A monitor that went away hands its workspaces to the
