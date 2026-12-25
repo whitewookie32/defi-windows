@@ -9,6 +9,7 @@ mod monitors;
 mod plan;
 mod types;
 
+pub use plan::Placement;
 pub use types::{
     DepartedMonitor, Effects, ManagedWindow, Monitor, MonitorInfo, NewWindow, State,
 };
@@ -17,7 +18,7 @@ use std::collections::HashMap;
 
 use crate::config::{Config, DYNAMIC_WORKSPACE_PREFIX};
 use crate::geometry::Rect;
-use crate::layout::{repair_scroll, Space, WindowId, Workspace, WorkspaceKind};
+use crate::layout::{Space, WindowId, Workspace, WorkspaceKind};
 
 impl State {
     pub fn new(config: Config, monitors: Vec<MonitorInfo>) -> State {
@@ -215,7 +216,7 @@ impl State {
         for mi in 0..self.monitors.len() {
             let space = self.space(mi);
             for ws in &mut self.monitors[mi].workspaces {
-                repair_scroll(ws, &space);
+                ws.repair_scroll(&space);
             }
         }
     }

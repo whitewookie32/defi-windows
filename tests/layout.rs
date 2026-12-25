@@ -1,9 +1,14 @@
-//! The scrolling strip, ported from Defi's DefiCore tests in spirit.
+//! The scrolling strip and placement planning, ported from Defi's DefiCore tests in spirit.
 
 use defi::anim::{AnimatedRect, Spring};
+use defi::classify::Classification;
+use defi::config::Config;
 use defi::geometry::Rect;
-use defi::layout::*;
-use defi::parking::{clip_to_display, contained_parked_frame, is_parked, parked_frame};
+use defi::layout::{
+    CenterFocusedColumn, Column, ColumnWidth, ColumnWidthChange, Direction, LayoutSettings, Space,
+    WindowHeightChange, WindowId, Workspace, WorkspaceKind,
+};
+use defi::state::{MonitorInfo, NewWindow, Placement, State};
 
 fn space() -> Space {
     Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: LayoutSettings::default() }
@@ -25,13 +30,49 @@ fn gapless() -> Space {
 fn workspace_with(windows: &[WindowId], width: f64, space: &Space) -> Workspace {
     let mut ws = Workspace::new("test", WorkspaceKind::Named);
     for &id in windows {
-        insert_new_window(&mut ws, Column::new(id, ColumnWidth::Fraction(width)), true, space);
+        ws.insert_column(Column::new(id, ColumnWidth::Fraction(width)), true, space);
     }
     ws
 }
 
 fn frame(ws: &Workspace, space: &Space, id: WindowId) -> Rect {
-    compute_layout(ws, space).into_iter().find(|(w, _)| *w == id).unwrap().1
+    ws.frames(space).into_iter().find(|(w, _)| *w == id).unwrap().1
+}
+
+fn monitor(id: &str, x: f64, y: f64, primary: bool) -> MonitorInfo {
+    MonitorInfo {
+        id: id.into(),
+        name: id.into(),
+        frame: Rect::new(x, y, 1920.0, 1080.0),
+        work_area: Rect::new(x, y, 1920.0, 1032.0),
+        scale: 1.0,
+        primary,
+    }
+}
+
+fn window_on(id: u64, x: f64) -> NewWindow {
+    NewWindow {
+        id,
+        app_id: "app.exe".into(),
+        title: format!("W{id}"),
+        class: "AppWindow".into(),
+        frame: Rect::new(x + 100.0, 100.0, 800.0, 600.0),
+        classification: Classification::Tile,
+        owner: None,
+        focused: true,
+        at_startup: false,
+    }
+}
+
+fn placement(state: &State, id: WindowId) -> Placement {
+    state.plan().into_iter().find(|p| p.window == id).unwrap()
+}
+
+fn gapless_config(default_width: f64, contain_to_monitor: bool) -> Config {
+    Config::parse(&format!(
+        "[layout]\nfill_single_window = false\ncontain_to_monitor = {contain_to_monitor}\ndefault_column_width = {default_width}\ngaps = 0\n"
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -39,8 +80,8 @@ fn new_windows_add_a_column_after_the_focused_one() {
     let space = space();
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
     assert_eq!(ws.focused_column, 2);
-    focus_column(&mut ws, Direction::First, &space).unwrap();
-    insert_new_window(&mut ws, Column::new(4, ColumnWidth::Fraction(0.5)), true, &space);
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.insert_column(Column::new(4, ColumnWidth::Fraction(0.5)), true, &space);
     let order: Vec<_> = ws.columns.iter().map(|c| c.windows[0]).collect();
     assert_eq!(order, vec![1, 4, 2, 3]);
     assert_eq!(ws.focused_column, 1);
@@ -50,7 +91,7 @@ fn new_windows_add_a_column_after_the_focused_one() {
 fn unfocused_insertion_keeps_the_selection() {
     let space = space();
     let mut ws = workspace_with(&[1, 2], 0.5, &space);
-    insert_new_window(&mut ws, Column::new(3, ColumnWidth::Fraction(0.5)), false, &space);
+    ws.insert_column(Column::new(3, ColumnWidth::Fraction(0.5)), false, &space);
     assert_eq!(ws.selected_window(), Some(2));
     assert_eq!(ws.columns.len(), 3);
 }
@@ -71,18 +112,20 @@ fn fractions_summing_to_one_fill_the_screen_with_exact_gaps() {
 
 #[test]
 fn focusing_an_off_screen_column_scrolls_just_enough_to_reveal_it() {
-    let space = gapless();
-    let mut ws = workspace_with(&[1, 2, 3], 0.8, &space);
+    let mut state = State::new(gapless_config(0.8, true), vec![monitor("one", 0.0, 0.0, true)]);
+    state.window_opened(window_on(1, 0.0));
+    state.window_opened(window_on(2, 0.0));
+    state.window_opened(window_on(3, 0.0));
     // The last column is selected, so the strip ends at its right edge.
-    assert!((ws.scroll_offset - 1.4).abs() < 1e-9);
-    assert!(is_parked(&frame(&ws, &space, 1), &space.viewport));
-    focus_column(&mut ws, Direction::Left, &space).unwrap();
-    assert!((ws.scroll_offset - 0.8).abs() < 1e-9);
-    focus_column(&mut ws, Direction::Left, &space).unwrap();
-    assert_eq!(ws.scroll_offset, 0.0);
-    let first = frame(&ws, &space, 1);
-    assert_eq!(first.x, 0.0);
-    assert!(!is_parked(&first, &space.viewport));
+    assert!((state.active_workspace(0).scroll_offset - 1.4).abs() < 1e-9);
+    assert!(placement(&state, 1).parked);
+    state.execute(&defi::commands::Command::FocusColumn(Direction::Left));
+    assert!((state.active_workspace(0).scroll_offset - 0.8).abs() < 1e-9);
+    state.execute(&defi::commands::Command::FocusColumn(Direction::Left));
+    assert_eq!(state.active_workspace(0).scroll_offset, 0.0);
+    let first = placement(&state, 1);
+    assert_eq!(first.frame.x, 0.0);
+    assert!(!first.parked);
 }
 
 #[test]
@@ -90,7 +133,7 @@ fn a_visible_column_does_not_scroll() {
     let space = gapless();
     let mut ws = workspace_with(&[1, 2, 3], 0.3, &space);
     let before = ws.scroll_offset;
-    focus_column(&mut ws, Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::Left, &space).unwrap();
     assert_eq!(ws.scroll_offset, before);
 }
 
@@ -103,12 +146,12 @@ fn always_centers_and_on_overflow_centers_only_when_columns_cannot_share_the_scr
 
     space.settings.center_focused_column = CenterFocusedColumn::OnOverflow;
     let mut ws = workspace_with(&[1, 2, 3], 0.6, &space);
-    focus_column(&mut ws, Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::Left, &space).unwrap();
     // 0.6 + 0.6 overflows the screen, so column 2 is centered.
     assert!((ws.scroll_offset - (0.6 + 0.3 - 0.5)).abs() < 1e-9);
     let mut ws = workspace_with(&[1, 2, 3], 0.4, &space);
     let before = ws.scroll_offset;
-    focus_column(&mut ws, Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::Left, &space).unwrap();
     assert_eq!(ws.scroll_offset, before);
 }
 
@@ -116,11 +159,11 @@ fn always_centers_and_on_overflow_centers_only_when_columns_cannot_share_the_scr
 fn center_column_pins_until_another_column_is_selected() {
     let space = gapless();
     let mut ws = workspace_with(&[1, 2, 3], 0.3, &space);
-    focus_column(&mut ws, Direction::First, &space).unwrap();
-    center_column(&mut ws, &space);
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.center_focused_column(&space);
     assert!((ws.scroll_offset - (0.15 - 0.5)).abs() < 1e-9);
     assert!(ws.scroll_focus.unwrap().pinned);
-    focus_column(&mut ws, Direction::Right, &space).unwrap();
+    ws.focus_column(Direction::Right, &space).unwrap();
     assert!(!ws.scroll_focus.unwrap().pinned);
 }
 
@@ -128,63 +171,118 @@ fn center_column_pins_until_another_column_is_selected() {
 fn center_visible_columns_centers_the_group() {
     let space = gapless();
     let mut ws = workspace_with(&[1, 2], 0.36, &space);
-    focus_column(&mut ws, Direction::First, &space).unwrap();
+    ws.focus_column(Direction::First, &space).unwrap();
     assert_eq!(ws.scroll_offset, 0.0);
-    center_visible_columns(&mut ws, &space);
+    ws.center_visible_columns(&space);
     assert!((ws.scroll_offset - (0.36 - 0.5)).abs() < 1e-9);
 }
 
 #[test]
 fn cycle_width_wraps_and_steps_from_off_preset_widths() {
-    let presets = [0.33, 0.5, 0.66, 0.8];
-    let mut column = Column::new(1, ColumnWidth::Fraction(0.8));
-    cycle_width(&mut column, Direction::Next, &presets, Some(1000.0));
-    assert_eq!(column.width, ColumnWidth::Fraction(0.33));
-    cycle_width(&mut column, Direction::Previous, &presets, Some(1000.0));
-    assert_eq!(column.width, ColumnWidth::Fraction(0.8));
-    column.width = ColumnWidth::Fraction(0.6);
-    cycle_width(&mut column, Direction::Next, &presets, Some(1000.0));
-    assert_eq!(column.width, ColumnWidth::Fraction(0.66));
-    column.width = ColumnWidth::Pixels(600.0);
-    cycle_width(&mut column, Direction::Previous, &presets, Some(1000.0));
-    assert_eq!(column.width, ColumnWidth::Fraction(0.5));
+    let mut space = gapless();
+    space.settings.preset_column_widths = vec![0.33, 0.5, 0.66, 0.8];
+    let mut ws = workspace_with(&[1], 0.8, &space);
+    ws.cycle_focused_width(Direction::Next, None, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.33));
+    ws.cycle_focused_width(Direction::Previous, None, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.8));
+    ws.columns[0].width = ColumnWidth::Fraction(0.6);
+    ws.cycle_focused_width(Direction::Next, None, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.66));
+    ws.columns[0].width = ColumnWidth::Pixels(600.0);
+    ws.cycle_focused_width(Direction::Previous, None, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.5));
 }
 
 #[test]
 fn maximize_toggles_and_restores_the_previous_width() {
-    let mut column = Column::new(1, ColumnWidth::Fraction(0.5));
-    maximize_column(&mut column, 0.8);
-    assert_eq!(column.width, ColumnWidth::Fraction(1.0));
-    maximize_column(&mut column, 0.8);
-    assert_eq!(column.width, ColumnWidth::Fraction(0.5));
+    let mut space = gapless();
+    space.settings.preset_column_widths = vec![0.33, 0.5];
+    let mut ws = workspace_with(&[1], 0.5, &space);
+    ws.maximize_focused_column(&space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(1.0));
+    ws.maximize_focused_column(&space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.5));
     // Cycling from a maximized column lands on the first preset that is not full width.
-    maximize_column(&mut column, 0.8);
-    cycle_width(&mut column, Direction::Next, &[0.33, 0.5], Some(1000.0));
-    assert_eq!(column.width, ColumnWidth::Fraction(0.33));
-    assert_eq!(column.pre_maximized_width, None);
+    ws.maximize_focused_column(&space);
+    ws.cycle_focused_width(Direction::Next, None, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.33));
+    assert_eq!(ws.columns[0].pre_maximized_width, None);
 }
 
 #[test]
 fn set_width_clamps_and_keeps_units() {
-    let mut column = Column::new(1, ColumnWidth::Fraction(0.5));
-    set_width(&mut column, ColumnWidthChange::Adjust(ColumnWidth::Fraction(0.1)), 1000.0, 8.0);
-    assert!(matches!(column.width, ColumnWidth::Fraction(w) if (w - 0.6).abs() < 1e-9));
-    set_width(&mut column, ColumnWidthChange::Set(ColumnWidth::Pixels(492.0)), 1000.0, 8.0);
-    assert_eq!(column.width, ColumnWidth::Pixels(500.0));
-    set_width(&mut column, ColumnWidthChange::Set(ColumnWidth::Fraction(3.0)), 1000.0, 8.0);
-    assert_eq!(column.width, ColumnWidth::Fraction(1.0));
-    set_width(&mut column, ColumnWidthChange::Adjust(ColumnWidth::Fraction(-2.0)), 1000.0, 8.0);
-    assert_eq!(column.width, ColumnWidth::Fraction(0.05));
+    let space = space();
+    let mut ws = workspace_with(&[1], 0.5, &space);
+    ws.set_focused_column_width(ColumnWidthChange::Adjust(ColumnWidth::Fraction(0.1)), &space);
+    assert!(matches!(ws.columns[0].width, ColumnWidth::Fraction(w) if (w - 0.6).abs() < 1e-9));
+    // Default gaps are 4 px on each side (8 px total) on a 1008 px strip; 492 + 8 = 500 px.
+    let strip_width = space.strip().width;
+    ws.set_focused_column_width(ColumnWidthChange::Set(ColumnWidth::Pixels(strip_width / 2.0 - 8.0)), &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Pixels(strip_width / 2.0));
+    ws.set_focused_column_width(ColumnWidthChange::Set(ColumnWidth::Fraction(3.0)), &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(1.0));
+    ws.set_focused_column_width(ColumnWidthChange::Adjust(ColumnWidth::Fraction(-2.0)), &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Fraction(0.05));
+}
+
+#[test]
+fn width_commands_claim_automatic_split_widths_and_resize_learning_keeps_pixels() {
+    let space = gapless();
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    // Two automatic columns split the strip 50/50 under fill_single_window.
+    assert!((frame(&ws, &space, 2).width - 500.0).abs() < 1e-9);
+    ws.set_focused_column_width(ColumnWidthChange::Adjust(ColumnWidth::Fraction(0.1)), &space);
+    assert!(matches!(ws.columns[1].width, ColumnWidth::Fraction(w) if (w - 0.6).abs() < 1e-9));
+    assert!(!ws.columns[1].automatic_width);
+
+    ws.focus_column(Direction::First, &space).unwrap();
+    let left = frame(&ws, &space, 1);
+    ws.learn_window_resize(1, Rect::new(left.x, left.y, 350.0, left.height), &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Pixels(350.0));
+    assert!(!ws.columns[0].automatic_width);
+}
+
+#[test]
+fn taken_columns_scale_pixel_widths_and_preserve_window_width_when_split_out() {
+    let space = gapless();
+    let mut src = workspace_with(&[1, 2], 0.5, &space);
+    src.join_focused_window(Direction::Left, &space).unwrap();
+    src.columns[0].width = ColumnWidth::Pixels(500.0);
+    src.columns[0].automatic_width = true;
+    let carried = src.take_focused_column(true, &space).unwrap();
+    assert_eq!(src.columns[0].windows, vec![1]);
+
+    let wider = Space { viewport: Rect::new(0.0, 0.0, 2000.0, 800.0), ..gapless() };
+    let mut dst = Workspace::new("dst", WorkspaceKind::Named);
+    let inserted = dst.insert_taken_column(carried, space.strip().width, true, &wider);
+    assert_eq!(inserted, Some(2));
+    assert_eq!(dst.columns[0].width, ColumnWidth::Pixels(1000.0));
+    assert!(dst.columns[0].automatic_width);
+}
+
+#[test]
+fn intrinsic_columns_include_horizontal_gaps_and_startup_insertion_repairs_scroll() {
+    let space = space();
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_at_startup(Workspace::column_for_intrinsic(1, 600.0, &space), true, &space);
+    assert_eq!(ws.columns[0].width, ColumnWidth::Pixels(608.0));
+    assert_eq!(frame(&ws, &space, 1).width, space.strip().width - 8.0);
+    ws.insert_at_startup(Column::new(2, ColumnWidth::Fraction(0.8)), true, &space);
+    assert_eq!(ws.selected_window(), Some(2));
+    assert!(ws.scroll_offset > 0.0);
 }
 
 #[test]
 fn move_column_swaps_neighbours_and_moves_to_the_ends() {
     let space = space();
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
-    move_focused_window(&mut ws, Direction::Left, &space).unwrap();
+    ws.move_focused_window(Direction::Left, &space).unwrap();
     let order: Vec<_> = ws.columns.iter().map(|c| c.windows[0]).collect();
     assert_eq!(order, vec![1, 3, 2]);
-    move_focused_window(&mut ws, Direction::First, &space).unwrap();
+    ws.move_focused_window(Direction::First, &space).unwrap();
     let order: Vec<_> = ws.columns.iter().map(|c| c.windows[0]).collect();
     assert_eq!(order, vec![3, 1, 2]);
     assert_eq!(ws.focused_column, 0);
@@ -194,24 +292,24 @@ fn move_column_swaps_neighbours_and_moves_to_the_ends() {
 fn join_unjoin_consume_and_swap_build_and_split_stacks() {
     let space = space();
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
-    join_focused_window(&mut ws, Direction::Left, &space).unwrap();
+    ws.join_focused_window(Direction::Left, &space).unwrap();
     assert_eq!(ws.columns.len(), 2);
     assert_eq!(ws.columns[1].windows, vec![2, 3]);
     assert_eq!(ws.selected_window(), Some(3));
 
     // In a stack, consume-or-expel expels to that side.
-    consume_or_expel_focused_window(&mut ws, Direction::Right, &space).unwrap();
+    ws.consume_or_expel_focused_window(Direction::Right, &space).unwrap();
     assert_eq!(ws.columns.len(), 3);
     assert_eq!(ws.columns[2].windows, vec![3]);
     // Alone, it joins the stack on that side.
-    consume_or_expel_focused_window(&mut ws, Direction::Left, &space).unwrap();
+    ws.consume_or_expel_focused_window(Direction::Left, &space).unwrap();
     assert_eq!(ws.columns[1].windows, vec![2, 3]);
 
-    unjoin_focused_window(&mut ws, Direction::Right, &space).unwrap();
+    ws.unjoin_focused_window(Direction::Right, &space).unwrap();
     assert_eq!(ws.columns.len(), 3);
 
-    focus_column(&mut ws, Direction::First, &space).unwrap();
-    swap_focused_window(&mut ws, Direction::Right, &space).unwrap();
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.swap_focused_window(Direction::Right, &space).unwrap();
     assert_eq!(ws.columns[0].windows, vec![2]);
     assert_eq!(ws.columns[1].windows, vec![1]);
     assert_eq!(ws.selected_window(), Some(1));
@@ -219,41 +317,43 @@ fn join_unjoin_consume_and_swap_build_and_split_stacks() {
 
 #[test]
 fn stacks_split_evenly_and_height_commands_keep_relative_heights() {
-    let space = gapless();
+    let mut space = gapless();
+    space.viewport.height = 900.0;
+    space.settings.preset_window_heights = vec![0.33, 0.5, 0.66];
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
-    join_focused_window(&mut ws, Direction::Left, &space).unwrap();
-    focus_column(&mut ws, Direction::First, &space).unwrap();
-    join_focused_window(&mut ws, Direction::Right, &space).unwrap();
-    let column = &mut ws.columns[0];
-    assert_eq!(column.windows, vec![2, 3, 1]);
-    let heights = stack_slot_heights(column, 900.0);
+    ws.join_focused_window(Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.join_focused_window(Direction::Right, &space).unwrap();
+    assert_eq!(ws.columns[0].windows, vec![2, 3, 1]);
+    let heights = [frame(&ws, &space, 2).height, frame(&ws, &space, 3).height, frame(&ws, &space, 1).height];
     assert!(heights.iter().all(|h| (h - 300.0).abs() < 1e-9));
 
-    column.focused_window = 0;
-    set_window_height(column, WindowHeightChange::Share(0.5), 900.0, &space.settings);
-    let shares = stack_shares(column);
-    assert!((shares[0] - 0.5).abs() < 1e-9);
-    assert!((shares[1] - 0.25).abs() < 1e-9 && (shares[2] - 0.25).abs() < 1e-9);
+    ws.focus_window(Direction::First).unwrap();
+    ws.set_focused_window_height(WindowHeightChange::Share(0.5), &space);
+    assert!((frame(&ws, &space, 2).height - 450.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).height - 225.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 1).height - 225.0).abs() < 1e-9);
 
-    set_window_height(column, WindowHeightChange::Share(0.99), 900.0, &space.settings);
-    let shares = stack_shares(column);
-    assert!((shares[1] - MINIMUM_STACK_WINDOW_SHARE).abs() < 1e-9);
+    ws.set_focused_window_height(WindowHeightChange::Share(0.99), &space);
+    assert!((frame(&ws, &space, 3).height - 45.0).abs() < 1e-9);
 
-    switch_preset_window_height(column, &[0.33, 0.5, 0.66]);
-    assert!((stack_shares(column)[0] - 0.33).abs() < 1e-9);
-    reset_window_height(column);
-    assert!(stack_shares(column).iter().all(|s| (s - 1.0 / 3.0).abs() < 1e-9));
+    ws.switch_preset_window_height(&space);
+    assert!((frame(&ws, &space, 2).height - 900.0 * 0.33).abs() < 1e-9);
+    ws.reset_focused_window_height();
+    for id in [2, 3, 1] {
+        assert!((frame(&ws, &space, id).height - 300.0).abs() < 1e-9);
+    }
 }
 
 #[test]
 fn moving_a_window_in_its_stack_keeps_focus_on_it() {
     let space = space();
     let mut ws = workspace_with(&[1, 2], 0.5, &space);
-    join_focused_window(&mut ws, Direction::Left, &space).unwrap();
-    move_focused_window(&mut ws, Direction::Up, &space).unwrap();
+    ws.join_focused_window(Direction::Left, &space).unwrap();
+    ws.move_focused_window(Direction::Up, &space).unwrap();
     assert_eq!(ws.columns[0].windows, vec![2, 1]);
     assert_eq!(ws.selected_window(), Some(2));
-    focus_window(&mut ws, Direction::Down).unwrap();
+    ws.focus_window(Direction::Down).unwrap();
     assert_eq!(ws.selected_window(), Some(1));
 }
 
@@ -261,105 +361,162 @@ fn moving_a_window_in_its_stack_keeps_focus_on_it() {
 fn removing_windows_closes_empty_columns_and_clamps_focus() {
     let space = space();
     let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
-    assert!(remove_window(&mut ws, 3, &space));
+    assert!(ws.remove_window(3, &space));
     assert_eq!(ws.columns.len(), 2);
     assert_eq!(ws.selected_window(), Some(2));
-    assert!(!remove_window(&mut ws, 42, &space));
+    assert!(!ws.remove_window(42, &space));
 }
 
 #[test]
 fn expand_column_takes_the_free_space_beside_visible_columns() {
     let space = gapless();
     let mut ws = workspace_with(&[1, 2], 0.33, &space);
-    expand_column_to_available_width(&mut ws, &space);
+    ws.expand_focused_column(&space);
     assert!(matches!(ws.columns[1].width, ColumnWidth::Fraction(w) if (w - 0.67).abs() < 1e-9));
     assert_eq!(ws.scroll_offset, 0.0);
 }
 
 #[test]
 fn parked_windows_wait_at_the_nearest_side_edge_away_from_other_displays() {
-    let display = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-    let work = Rect::new(0.0, 0.0, 1920.0, 1032.0);
-    let left_window = Rect::new(-500.0, 8.0, 800.0, 1000.0);
-    let parked = parked_frame(left_window, display, work, &[]);
-    assert_eq!(parked.x, -800.0 + 1.0);
+    let mut state = State::new(gapless_config(0.5, false), vec![monitor("main", 0.0, 0.0, true)]);
+    state.window_opened(window_on(1, 0.0));
+    state.window_opened(window_on(2, 0.0));
+    state.window_opened(window_on(3, 0.0));
+    let parked = placement(&state, 1);
+    assert!(parked.parked);
+    assert_eq!(parked.frame.x, -parked.frame.width + 1.0);
+
     // With a display on the left, the window parks at the right edge instead.
-    let parked = parked_frame(left_window, display, work, &[Rect::new(-1920.0, 0.0, 1920.0, 1080.0)]);
-    assert_eq!(parked.x, 1920.0 - 1.0);
+    state.set_monitors(vec![monitor("left", -1920.0, 0.0, false), monitor("main", 0.0, 0.0, true)]);
+    let parked = placement(&state, 1);
+    assert!(parked.parked);
+    assert_eq!(parked.frame.x, 1920.0 - 1.0);
 }
 
 #[test]
 fn contained_parked_windows_wait_off_every_display_when_no_edge_is_clear() {
-    let display = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
-    let work = Rect::new(1920.0, 0.0, 1920.0, 1032.0);
-    let window = Rect::new(1500.0, 8.0, 800.0, 1000.0);
-    let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-    let right = Rect::new(3840.0, 0.0, 1920.0, 1080.0);
+    let left = monitor("left", 0.0, 0.0, true);
+    let middle = monitor("middle", 1920.0, 0.0, false);
+    let right = monitor("right", 3840.0, 0.0, false);
+    let below = monitor("below", 1920.0, 1080.0, false);
+    let mut state = State::new(gapless_config(0.5, true), vec![left.clone(), middle.clone()]);
+    state.window_opened(window_on(1, 1920.0));
+    state.window_opened(window_on(2, 1920.0));
+    state.window_opened(window_on(3, 1920.0));
     // One free edge: the usual sliver spot.
-    let free = contained_parked_frame(window, display, work, &[left]);
-    assert_eq!(free, parked_frame(window, display, work, &[left]));
-    // Neighbours on both sides and below: under every display, on none of them.
-    let below = Rect::new(1920.0, 1080.0, 1920.0, 1080.0);
-    assert!(parked_frame(window, display, work, &[left, right, below]).intersection_area(&below) > 0.0);
-    let parked = contained_parked_frame(window, display, work, &[left, right, below]);
-    assert!(parked.y >= 2160.0);
-    for other in [left, right, below, display] {
-        assert_eq!(parked.intersection_area(&other), 0.0);
+    let free = placement(&state, 1);
+    assert!(free.parked);
+    assert_eq!(free.frame.x, 3840.0 - 1.0);
+
+    // Neighbours on both sides and below: without containment, parking overlaps below;
+    // with containment, it moves below every display and overlaps none of them.
+    state.set_monitors(vec![left.clone(), middle.clone(), right.clone(), below.clone()]);
+    state.set_config(gapless_config(0.5, false));
+    let uncontained = placement(&state, 1);
+    assert!(uncontained.parked);
+    assert!(uncontained.frame.intersection_area(&below.frame) > 0.0);
+
+    state.set_config(gapless_config(0.5, true));
+    let contained = placement(&state, 1);
+    assert!(contained.parked);
+    assert!(contained.frame.y >= below.frame.bottom());
+    for display in [left.frame, middle.frame, right.frame, below.frame] {
+        assert_eq!(contained.frame.intersection_area(&display), 0.0);
     }
 }
 
 #[test]
 fn partly_scrolled_columns_are_trimmed_only_at_an_edge_shared_with_another_display() {
-    let display = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-    let right = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
-    let overhanging = Rect::new(1500.0, 8.0, 1000.0, 1000.0);
-    assert_eq!(clip_to_display(overhanging, display, &[right]), Rect::new(1500.0, 8.0, 420.0, 1000.0));
-    // Over empty desktop the column keeps its size and just runs off screen.
-    let off_left = Rect::new(-400.0, 8.0, 1000.0, 1000.0);
-    assert_eq!(clip_to_display(off_left, display, &[right]), off_left);
-    assert_eq!(clip_to_display(overhanging, display, &[]), overhanging);
+    let left = monitor("left", 0.0, 0.0, true);
+    let right = monitor("right", 1920.0, 0.0, false);
+    let mut state = State::new(gapless_config(0.6, true), vec![left.clone(), right]);
+    state.window_opened(window_on(1, 0.0));
+    state.window_opened(window_on(2, 0.0));
+    state.window_opened(window_on(3, 0.0));
+    // Over empty desktop on the left, column 2 keeps its full width.
+    let over_empty = placement(&state, 2);
+    assert!(!over_empty.parked);
+    assert!((over_empty.frame.x - -384.0).abs() < 1e-9, "over_empty={over_empty:?}");
+    assert!((over_empty.frame.width - 1152.0).abs() < 1e-9, "over_empty={over_empty:?}");
+
+    // Scrolling left makes column 2 overhang onto the right monitor, so it is clipped.
+    state.execute(&defi::commands::Command::FocusColumn(Direction::First));
+    let clipped = placement(&state, 2);
+    assert!(!clipped.parked);
+    assert_eq!(clipped.frame, Rect::new(1152.0, 0.0, 768.0, 1032.0));
+
+    // Removing the right monitor leaves empty desktop, so clipping stops.
+    state.set_monitors(vec![left]);
+    let unclipped = placement(&state, 2);
+    assert_eq!(unclipped.frame, Rect::new(1152.0, 0.0, 1152.0, 1032.0));
 }
 
 #[test]
 fn other_windows_keep_the_minimum_and_split_the_rest_by_their_excess() {
-    // stackShares: 0.6 / 0.3 / 0.1, setting the first to 0.2.
-    let shares = stack_shares_setting(&[0.6, 0.3, 0.1], 0, 0.2, None);
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 1000.0), ..gapless() };
+    let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
+    ws.join_focused_window(Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.join_focused_window(Direction::Right, &space).unwrap();
+    ws.focus_window(Direction::First).unwrap();
+    ws.set_focused_window_height(WindowHeightChange::Share(0.6), &space);
+    // Drag window 2's bottom edge to 0.3 so the stack holds 0.6 / 0.3 / 0.1.
+    let second = frame(&ws, &space, 3);
+    ws.learn_window_resize(3, Rect::new(second.x, second.y, second.width, 300.0), &space);
+    assert!((frame(&ws, &space, 2).height - 600.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).height - 300.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 1).height - 100.0).abs() < 1e-9);
+
+    ws.focus_window(Direction::First).unwrap();
+    ws.set_focused_window_height(WindowHeightChange::Share(0.2), &space);
     let spare = 1.0 - 0.2 - 0.1;
-    assert!((shares[1] - (0.05 + spare * 0.25 / 0.30)).abs() < 1e-9);
-    assert!((shares[2] - (0.05 + spare * 0.05 / 0.30)).abs() < 1e-9);
-    assert!((shares.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+    let h1 = frame(&ws, &space, 3).height / 1000.0;
+    let h2 = frame(&ws, &space, 1).height / 1000.0;
+    assert!((h1 - (0.05 + spare * 0.25 / 0.30)).abs() < 1e-9);
+    assert!((h2 - (0.05 + spare * 0.05 / 0.30)).abs() < 1e-9);
+    let total: f64 = [2, 3, 1].into_iter().map(|id| frame(&ws, &space, id).height).sum();
+    assert!((total - 1000.0).abs() < 1e-9);
 }
 
 #[test]
 fn dragging_a_stack_edge_moves_only_the_neighbour_across_it() {
-    let shares = stack_shares_setting(&[0.4, 0.3, 0.3], 1, 0.5, Some(0));
-    assert!((shares[0] - 0.2).abs() < 1e-9);
-    assert!((shares[1] - 0.5).abs() < 1e-9);
-    assert!((shares[2] - 0.3).abs() < 1e-9);
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 1000.0), ..gapless() };
+    let mut ws = workspace_with(&[1, 2, 3], 0.5, &space);
+    ws.join_focused_window(Direction::Left, &space).unwrap();
+    ws.focus_column(Direction::First, &space).unwrap();
+    ws.join_focused_window(Direction::Right, &space).unwrap();
+    ws.focus_window(Direction::First).unwrap();
+    ws.set_focused_window_height(WindowHeightChange::Share(0.4), &space);
+    // Stack is now 0.4 / 0.3 / 0.3; drag the middle window's top edge up so it takes 0.5.
+    let middle = frame(&ws, &space, 3);
+    ws.learn_window_resize(3, Rect::new(middle.x, middle.y - 200.0, middle.width, 500.0), &space);
+    assert!((frame(&ws, &space, 2).height - 200.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).height - 500.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 1).height - 300.0).abs() < 1e-9);
 }
 
 #[test]
 fn preset_heights_step_through_what_the_stack_can_hold() {
-    let space = gapless();
+    let mut space = gapless();
+    space.viewport.height = 1000.0;
+    space.settings.preset_window_heights = vec![0.33, 0.5, 0.66];
     let mut ws = workspace_with(&[1, 2], 0.5, &space);
-    join_focused_window(&mut ws, Direction::Left, &space).unwrap();
-    let column = &mut ws.columns[0];
+    ws.join_focused_window(Direction::Left, &space).unwrap();
     // An even split of 0.5 matches the 0.50 preset, so the next one is 0.66.
-    switch_preset_window_height(column, &[0.33, 0.5, 0.66]);
-    assert!((stack_shares(column)[1] - 0.66).abs() < 1e-9);
-    switch_preset_window_height(column, &[0.33, 0.5, 0.66]);
-    assert!((stack_shares(column)[1] - 0.33).abs() < 1e-9);
+    ws.switch_preset_window_height(&space);
+    assert!((frame(&ws, &space, 2).height - 660.0).abs() < 1e-9);
+    ws.switch_preset_window_height(&space);
+    assert!((frame(&ws, &space, 2).height - 330.0).abs() < 1e-9);
 }
 
 #[test]
 fn pixel_heights_count_the_windows_own_gaps() {
     let space = space();
     let mut ws = workspace_with(&[1, 2], 0.5, &space);
-    join_focused_window(&mut ws, Direction::Left, &space).unwrap();
-    let column = &mut ws.columns[0];
+    ws.join_focused_window(Direction::Left, &space).unwrap();
     // The lower window has an inner gap of 4 above and the outer gap of 8 below.
-    set_window_height(column, WindowHeightChange::Pixels(388.0), 800.0, &space.settings);
-    assert!((stack_shares(column)[1] - 0.5).abs() < 1e-9);
+    ws.set_focused_window_height(WindowHeightChange::Pixels(388.0), &space);
+    assert!((frame(&ws, &space, 2).height - 388.0).abs() < 1e-9);
 }
 
 #[test]

@@ -1,12 +1,5 @@
 use crate::commands::{Command, WorkspaceTarget};
-use crate::layout::{
-    center_column, center_visible_columns, claim_column_width, consume_or_expel_focused_window,
-    cycle_width, expand_column_to_available_width, focus_column, focus_window, horizontal_gaps,
-    join_focused_window, maximize_column, move_focused_window, remove_window, repair_scroll,
-    reset_window_height, scale_pixel_widths, set_width, set_window_height, swap_focused_window,
-    switch_preset_window_height, unjoin_focused_window, Column, Direction, FocusLayer, Space,
-    WindowId, Workspace, WorkspaceKind,
-};
+use crate::layout::{Direction, FocusLayer, Space, WindowId, Workspace, WorkspaceKind};
 
 use super::types::{Effects, State, Taken};
 
@@ -17,11 +10,11 @@ impl State {
         let space = self.space(mi);
         match command {
             Command::FocusColumn(direction) => {
-                let _ = focus_column(self.active_workspace_mut(mi), *direction, &space);
+                let _ = self.active_workspace_mut(mi).focus_column(*direction, &space);
             }
             Command::FocusColumnOrMonitor(direction) => self.focus_column_or_monitor(mi, *direction, &space),
             Command::FocusWindow(direction) => {
-                let _ = focus_window(self.active_workspace_mut(mi), *direction);
+                let _ = self.active_workspace_mut(mi).focus_window(*direction);
             }
             Command::FocusWindowOrWorkspace(direction) => self.focus_window_or_workspace(mi, *direction),
             Command::FocusWindowPrevious => self.focus_previous_window(),
@@ -35,7 +28,7 @@ impl State {
             }
             Command::MoveColumn(direction) | Command::MoveWindow(direction) => {
                 self.with_tiled_workspace(mi, |ws| {
-                    let _ = move_focused_window(ws, *direction, &space);
+                    let _ = ws.move_focused_window(*direction, &space);
                 });
             }
             Command::MoveColumnOrToMonitor(direction) => self.move_column_or_to_monitor(mi, *direction, &space),
@@ -60,42 +53,14 @@ impl State {
             Command::ReorderWorkspace(direction) => self.reorder_workspace(mi, *direction),
             Command::MoveWorkspaceToMonitor(direction) => self.move_workspace_to_monitor(mi, *direction),
             Command::CycleWidth(direction) => self.cycle_focused_width(mi, *direction, &space),
-            Command::MaximizeColumn => {
-                self.claim_focused_width(mi, &space);
-                let default = space.settings.default_column_width;
-                if let Some(column) = self.focused_column_mut(mi) {
-                    maximize_column(column, default);
-                }
-            }
-            Command::SetColumnWidth(change) => {
-                self.claim_focused_width(mi, &space);
-                let (strip_width, gaps) = (space.strip().width, horizontal_gaps(&space.settings));
-                if let Some(column) = self.focused_column_mut(mi) {
-                    set_width(column, *change, strip_width, gaps);
-                }
-            }
-            Command::ExpandColumnToAvailableWidth => {
-                expand_column_to_available_width(self.active_workspace_mut(mi), &space);
-            }
-            Command::SetWindowHeight(change) => {
-                let height = space.viewport.height;
-                if let Some(column) = self.focused_column_mut(mi) {
-                    set_window_height(column, *change, height, &space.settings);
-                }
-            }
-            Command::ResetWindowHeight => {
-                if let Some(column) = self.focused_column_mut(mi) {
-                    reset_window_height(column);
-                }
-            }
-            Command::SwitchPresetWindowHeight => {
-                let presets = space.settings.preset_window_heights.clone();
-                if let Some(column) = self.focused_column_mut(mi) {
-                    switch_preset_window_height(column, &presets);
-                }
-            }
-            Command::CenterColumn => center_column(self.active_workspace_mut(mi), &space),
-            Command::CenterVisibleColumns => center_visible_columns(self.active_workspace_mut(mi), &space),
+            Command::MaximizeColumn => self.active_workspace_mut(mi).maximize_focused_column(&space),
+            Command::SetColumnWidth(change) => self.active_workspace_mut(mi).set_focused_column_width(*change, &space),
+            Command::ExpandColumnToAvailableWidth => self.active_workspace_mut(mi).expand_focused_column(&space),
+            Command::SetWindowHeight(change) => self.active_workspace_mut(mi).set_focused_window_height(*change, &space),
+            Command::ResetWindowHeight => self.active_workspace_mut(mi).reset_focused_window_height(),
+            Command::SwitchPresetWindowHeight => self.active_workspace_mut(mi).switch_preset_window_height(&space),
+            Command::CenterColumn => self.active_workspace_mut(mi).center_focused_column(&space),
+            Command::CenterVisibleColumns => self.active_workspace_mut(mi).center_visible_columns(&space),
             Command::ToggleFloating => self.toggle_floating(mi),
             Command::ToggleFloatApp => {
                 if let Some(app_id) = self.focused_app_id().map(str::to_owned) {
@@ -104,22 +69,22 @@ impl State {
             }
             Command::JoinWindow(direction) => {
                 self.with_tiled_workspace(mi, |ws| {
-                    let _ = join_focused_window(ws, *direction, &space);
+                    let _ = ws.join_focused_window(*direction, &space);
                 });
             }
             Command::UnjoinWindows => {
                 self.with_tiled_workspace(mi, |ws| {
-                    let _ = unjoin_focused_window(ws, Direction::Right, &space);
+                    let _ = ws.unjoin_focused_window(Direction::Right, &space);
                 });
             }
             Command::ConsumeOrExpelWindow(direction) => {
                 self.with_tiled_workspace(mi, |ws| {
-                    let _ = consume_or_expel_focused_window(ws, *direction, &space);
+                    let _ = ws.consume_or_expel_focused_window(*direction, &space);
                 });
             }
             Command::SwapWindow(direction) => {
                 self.with_tiled_workspace(mi, |ws| {
-                    let _ = swap_focused_window(ws, *direction, &space);
+                    let _ = ws.swap_focused_window(*direction, &space);
                 });
             }
             Command::ToggleCheatsheet => {
@@ -170,7 +135,7 @@ impl State {
         match self.monitor_in_direction(mi, direction).filter(|_| at_edge) {
             Some(target) => self.focused_monitor = target,
             None => {
-                let _ = focus_column(self.active_workspace_mut(mi), direction, space);
+                let _ = self.active_workspace_mut(mi).focus_column(direction, space);
             }
         }
     }
@@ -186,7 +151,7 @@ impl State {
         if at_end {
             self.focus_workspace(mi, &WorkspaceTarget::Relative(direction));
         } else {
-            let _ = focus_window(self.active_workspace_mut(mi), direction);
+            let _ = self.active_workspace_mut(mi).focus_window(direction);
         }
     }
 
@@ -223,7 +188,7 @@ impl State {
         match self.monitor_in_direction(mi, direction).filter(|_| at_edge && !ws.columns.is_empty()) {
             Some(target) => self.move_column_to_monitor(mi, target, false),
             None => {
-                let _ = move_focused_window(self.active_workspace_mut(mi), direction, space);
+                let _ = self.active_workspace_mut(mi).move_focused_window(direction, space);
             }
         }
     }
@@ -267,23 +232,12 @@ impl State {
     }
 
     fn cycle_focused_width(&mut self, mi: usize, direction: Direction, space: &Space) {
-        self.claim_focused_width(mi, space);
-        let strip_width = space.strip().width;
         let extra = self
             .active_workspace(mi)
             .selected_tiled_window()
             .and_then(|w| self.windows.get(&w))
             .and_then(|w| w.extra_cycle_width);
-        let mut presets = space.settings.preset_column_widths.clone();
-        if let Some(extra) = extra {
-            if !presets.iter().any(|p| (p - extra).abs() < f64::EPSILON) {
-                presets.push(extra);
-                presets.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            }
-        }
-        if let Some(column) = self.focused_column_mut(mi) {
-            cycle_width(column, direction, &presets, Some(strip_width));
-        }
+        self.active_workspace_mut(mi).cycle_focused_width(direction, extra, space);
     }
 
     /// The windows of a monitor's shown desktop in cycling order: columns left to right,
@@ -336,23 +290,6 @@ impl State {
         effects
     }
 
-    fn claim_focused_width(&mut self, monitor: usize, space: &Space) {
-        let ws = self.active_workspace_mut(monitor);
-        if ws.focused_layer == FocusLayer::Tiled {
-            let index = ws.focused_column;
-            claim_column_width(ws, index, space);
-        }
-    }
-
-    fn focused_column_mut(&mut self, monitor: usize) -> Option<&mut Column> {
-        let ws = self.active_workspace_mut(monitor);
-        if ws.focused_layer == FocusLayer::Floating {
-            return None;
-        }
-        let index = ws.focused_column;
-        ws.columns.get_mut(index)
-    }
-
     fn resolve_target(&self, monitor: usize, target: &WorkspaceTarget) -> Option<(usize, usize)> {
         let m = &self.monitors[monitor];
         let index = m.active_index();
@@ -382,25 +319,10 @@ impl State {
         let ws = self.active_workspace_mut(monitor);
         if ws.focused_layer == FocusLayer::Floating {
             let window = ws.selected_floating_window()?;
-            remove_window(ws, window, &space);
+            ws.remove_window(window, &space);
             return Some(Taken::Floating(window));
         }
-        let index = ws.focused_column;
-        if index >= ws.columns.len() {
-            return None;
-        }
-        let column = if window_only && ws.columns[index].windows.len() > 1 {
-            let source = &ws.columns[index];
-            let window = source.focused_window_id()?;
-            let carried = Column { automatic_width: source.automatic_width, ..Column::new(window, source.width) };
-            remove_window(ws, window, &space);
-            carried
-        } else {
-            let column = ws.columns.remove(index);
-            ws.focused_column = ws.focused_column.min(ws.columns.len().saturating_sub(1));
-            repair_scroll(ws, &space);
-            column
-        };
+        let column = ws.take_focused_column(window_only, &space)?;
         Some(Taken::Column(column, space.strip().width))
     }
 
@@ -416,20 +338,7 @@ impl State {
                 }
                 Some(window)
             }
-            Taken::Column(mut column, source_width) => {
-                scale_pixel_widths(&mut column, space.strip().width / source_width.max(1.0));
-                let window = column.focused_window_id();
-                let index = if ws.columns.is_empty() { 0 } else { (ws.focused_column + 1).min(ws.columns.len()) };
-                ws.columns.insert(index, column);
-                if focus || ws.columns.len() == 1 {
-                    ws.focused_column = index;
-                    ws.focused_layer = FocusLayer::Tiled;
-                } else if index <= ws.focused_column {
-                    ws.focused_column += 1;
-                }
-                repair_scroll(ws, &space);
-                window
-            }
+            Taken::Column(column, source_width) => ws.insert_taken_column(column, source_width, focus, &space),
         }
     }
 

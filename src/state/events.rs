@@ -1,10 +1,6 @@
 use crate::classify::{executable_name, same_executable_name, with_rule, Classification};
 use crate::geometry::Rect;
-use crate::layout::{
-    compute_layout, horizontal_gaps, insert_new_window, remove_window, resize_stacked_window,
-    shown_pixel_widths, stack_vertical_gaps, Column, ColumnWidth, FocusLayer, WindowId,
-    LEARNED_WIDTH_THRESHOLD, MINIMUM_LEARNED_WIDTH,
-};
+use crate::layout::{Column, ColumnWidth, FocusLayer, WindowId, Workspace};
 
 use super::types::{restored_float_frame, Effects, ManagedWindow, NewWindow, State, Taken};
 
@@ -63,7 +59,7 @@ impl State {
         }
         let space = self.space(mi);
         let selected = self.monitors[mi].workspaces[wi].selected_window() == Some(window);
-        remove_window(&mut self.monitors[mi].workspaces[wi], window, &space);
+        self.monitors[mi].workspaces[wi].remove_window(window, &space);
         if floating {
             let original = self.windows.get(&window).map(|w| w.original_frame).unwrap_or(space.viewport);
             let frame = restored_float_frame(original, space.viewport);
@@ -79,7 +75,7 @@ impl State {
         } else {
             let ws = &mut self.monitors[mi].workspaces[wi];
             let focus = selected || ws.columns.is_empty();
-            insert_new_window(ws, Column::automatic(window, self.config.layout.default_column_width), focus, &space);
+            ws.insert_column(Column::automatic(window, self.config.layout.default_column_width), focus, &space);
             if selected {
                 ws.focused_layer = FocusLayer::Tiled;
             }
@@ -145,21 +141,17 @@ impl State {
             }
         } else {
             let column = if decision.intrinsic_size {
-                Column::new(new.id, ColumnWidth::Pixels(new.frame.width + horizontal_gaps(&space.settings)))
+                Workspace::column_for_intrinsic(new.id, new.frame.width, &space)
             } else if let Some(width) = decision.initial_column_width {
                 Column::new(new.id, ColumnWidth::Fraction(width))
             } else {
                 Column::automatic(new.id, space.settings.default_column_width)
             };
             if new.at_startup {
-                ws.columns.push(column);
-                if focus_new {
-                    ws.focused_column = ws.columns.len() - 1;
-                    ws.focused_layer = FocusLayer::Tiled;
-                }
+                ws.insert_at_startup(column, focus_new, &space);
             } else {
                 let focus_inserted = focus_new || ws.columns.is_empty();
-                insert_new_window(ws, column, focus_inserted, &space);
+                ws.insert_column(column, focus_inserted, &space);
             }
         }
         if follow {
@@ -190,7 +182,7 @@ impl State {
             && self.is_active(mi, wi)
             && self.monitors[mi].workspaces[wi].selected_window() == Some(window);
         let space = self.space(mi);
-        remove_window(&mut self.monitors[mi].workspaces[wi], window, &space);
+        self.monitors[mi].workspaces[wi].remove_window(window, &space);
         self.windows.remove(&window);
         if self.focused_window == Some(window) {
             self.focused_window = None;
@@ -241,29 +233,7 @@ impl State {
             return effects;
         }
         let space = self.space(mi);
-        let target = compute_layout(&self.monitors[mi].workspaces[wi], &space)
-            .into_iter()
-            .find(|(id, _)| *id == window)
-            .map(|(_, rect)| rect);
-        let ws = &mut self.monitors[mi].workspaces[wi];
-        let (Some(column_index), Some(target)) = (ws.column_of(window), target) else { return effects };
-        let slot = shown_pixel_widths(&ws.columns, &space)[column_index];
-        let column = &mut ws.columns[column_index];
-        if column.pre_maximized_width.is_none() {
-            let learned = (slot + frame.width - target.width).max(MINIMUM_LEARNED_WIDTH);
-            if (learned - slot).abs() >= LEARNED_WIDTH_THRESHOLD {
-                column.width = ColumnWidth::Pixels(learned);
-                column.automatic_width = false;
-            }
-        }
-        let count = column.windows.len();
-        if count > 1 && (frame.height - target.height).abs() >= LEARNED_WIDTH_THRESHOLD {
-            let index = column.windows.iter().position(|id| *id == window).unwrap_or(0);
-            let share = (frame.height + stack_vertical_gaps(index, count, &space.settings)) / space.viewport.height;
-            let top_edge = (frame.y - target.y).abs() >= LEARNED_WIDTH_THRESHOLD;
-            resize_stacked_window(column, index, share, top_edge);
-        }
-        self.repair_all();
+        self.monitors[mi].workspaces[wi].learn_window_resize(window, frame, &space);
         effects
     }
 
@@ -318,7 +288,7 @@ impl State {
             return true;
         }
         let space = self.space(mi);
-        let Some((_, frame)) = compute_layout(ws, &space).into_iter().find(|(id, _)| *id == window) else {
+        let Some((_, frame)) = ws.frames(&space).into_iter().find(|(id, _)| *id == window) else {
             return false;
         };
         let viewport = space.viewport;
