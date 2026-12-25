@@ -36,6 +36,18 @@ impl Workspace {
         self.repair_scroll(space);
     }
 
+    pub fn insert_column_at(&mut self, index: usize, column: Column, focus: bool, space: &Space) {
+        let at = index.min(self.columns.len());
+        self.columns.insert(at, column);
+        if focus || self.columns.len() == 1 {
+            self.focused_column = at;
+            self.focused_layer = FocusLayer::Tiled;
+        } else if at <= self.focused_column {
+            self.focused_column += 1;
+        }
+        self.repair_scroll(space);
+    }
+
     pub fn remove_window(&mut self, window: WindowId, space: &Space) -> bool {
         columns::remove_window(self, window, space)
     }
@@ -178,6 +190,10 @@ impl Workspace {
         frames::compute_layout_at(self, space, scroll_offset)
     }
 
+    pub fn strip(&self, space: &Space) -> Rect {
+        frames::strip_for_columns(&self.columns, space)
+    }
+
     pub fn column_strip_widths(&self, space: &Space) -> Vec<f64> {
         frames::column_strip_widths(&self.columns, space)
     }
@@ -210,15 +226,16 @@ impl Workspace {
 
     pub fn insert_taken_column(
         &mut self,
-        mut column: Column,
+        column: Column,
         source_strip_width: f64,
         focus: bool,
         space: &Space,
     ) -> Option<WindowId> {
-        columns::scale_pixel_widths(&mut column, space.strip().width / source_strip_width.max(1.0));
         let window = column.focused_window_id();
         let index = if self.columns.is_empty() { 0 } else { (self.focused_column + 1).min(self.columns.len()) };
         self.columns.insert(index, column);
+        let target_strip_width = self.strip(space).width;
+        columns::scale_pixel_widths(&mut self.columns[index], target_strip_width / source_strip_width.max(1.0));
         if focus || self.columns.len() == 1 {
             self.focused_column = index;
             self.focused_layer = FocusLayer::Tiled;

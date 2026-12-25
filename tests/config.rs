@@ -334,19 +334,21 @@ fn display_fill_split_and_saved_layout_defaults_and_validation() {
     assert_eq!(settings.three_window_center, 0.60);
 
     for (source, expected) in [
-        ("[layout]\nfill_percent = 39\n", "layout.fill_percent"),
+        ("[layout]\nfill_percent = 0\n", "layout.fill_percent"),
         ("[layout]\nfill_percent = 101\n", "layout.fill_percent"),
         ("[layout]\ntwo_window_split = 0.24\n", "layout.two_window_split"),
         ("[layout]\ntwo_window_split = 0.76\n", "layout.two_window_split"),
         ("[layout]\nthree_window_center = 0.39\n", "layout.three_window_center"),
         ("[layout]\nthree_window_center = 0.71\n", "layout.three_window_center"),
-        ("[displays.DISPLAY1]\nfill_percent = 20\n", "displays.DISPLAY1.fill_percent"),
+        ("[displays.DISPLAY1]\nfill_percent = 0\n", "displays.DISPLAY1.fill_percent"),
         ("[displays.DISPLAY1]\ntwo_window_split = 0.9\n", "displays.DISPLAY1.two_window_split"),
         ("[displays.DISPLAY1]\nthree_window_center = 0.2\n", "displays.DISPLAY1.three_window_center"),
         ("[[saved_layouts]]\nname = \"  \"\nsetup = \"DISPLAY1\"\n", "saved_layouts.name"),
         ("[[saved_layouts]]\nname = \"Work\"\nsetup = \"  \"\n", "saved_layouts.setup"),
+        ("[[saved_layouts]]\nname = \"Dup\"\nsetup = \"DISPLAY1+DISPLAY1\"\n", "saved_layouts.setup"),
+        ("[[saved_layouts]]\nname = \"EmptyToken\"\nsetup = \"DISPLAY1+\"\n", "saved_layouts.setup"),
         (
-            "[[saved_layouts]]\nname = \"Work\"\nsetup = \"DISPLAY1\"\n[saved_layouts.displays.DISPLAY1]\nfill_percent = 10\n",
+            "[[saved_layouts]]\nname = \"Work\"\nsetup = \"DISPLAY1\"\n[saved_layouts.displays.DISPLAY1]\nfill_percent = 0\n",
             "fill_percent",
         ),
         (
@@ -361,6 +363,9 @@ fn display_fill_split_and_saved_layout_defaults_and_validation() {
         let error = Config::parse(source).unwrap_err();
         assert!(error.contains(expected), "{source:?} gave {error:?}");
     }
+
+    assert_eq!(Config::parse("[layout]\nfill_percent = 1\n").unwrap().layout.fill_percent, 1.0);
+    assert_eq!(Config::parse("[layout]\nfill_percent = 25\n").unwrap().layout.fill_percent, 25.0);
 }
 
 #[test]
@@ -407,8 +412,8 @@ fill_percent = 50
     assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY2", r"\\.\DISPLAY1"), (70.0, 0.60, 0.58));
     // Display without saved override falls back to [displays] (none) then [layout].
     assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY2", "DISPLAY2"), (95.0, 0.55, 0.58));
-    // Renumbered setup falls back by monitor count (2 monitors) to the active 2-monitor saved layout.
-    assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY3", "DISPLAY1"), (70.0, 0.60, 0.58));
+    // Non-matching setup does NOT fall back by monitor count; it resolves [displays] -> [layout].
+    assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY3", "DISPLAY1"), (85.0, 0.60, 0.58));
     // Single-monitor setup has no active saved layout ("Other" is inactive), so it uses [displays] -> [layout].
     assert_eq!(config.effective_display_layout("DISPLAY1", "DISPLAY1"), (85.0, 0.60, 0.58));
 }

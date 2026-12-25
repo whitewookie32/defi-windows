@@ -341,8 +341,9 @@ impl State {
             ws.remove_window(window, &space);
             return Some(Taken::Floating(window));
         }
+        let source_strip_width = ws.strip(&space).width;
         let column = ws.take_focused_column(window_only, &space)?;
-        Some(Taken::Column(column, space.strip().width))
+        Some(Taken::Column(column, source_strip_width))
     }
 
     pub(super) fn put(&mut self, monitor: usize, workspace: usize, taken: Taken, focus: bool) -> Option<WindowId> {

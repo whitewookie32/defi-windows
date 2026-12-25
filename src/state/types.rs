@@ -70,6 +70,11 @@ pub struct ManagedWindow {
     pub minimized: bool,
     /// Workspace id the window belonged to when minimized.
     pub minimized_workspace: Option<String>,
+    pub(crate) minimized_monitor: Option<String>,
+    pub(crate) minimized_was_floating: bool,
+    pub(crate) minimized_column_index: Option<usize>,
+    pub(crate) minimized_column_width: Option<(crate::layout::ColumnWidth, bool)>,
+    pub(crate) minimized_seq: u64,
 }
 
 /// A window the platform has seen appear.
@@ -118,6 +123,7 @@ pub struct State {
     /// Active **Saved Layout** name keyed by canonical **Display Setup** key.
     pub active_saved_layouts: HashMap<String, String>,
     pub(super) next_ordinary: u64,
+    pub(super) next_minimized_seq: u64,
 }
 
 pub(super) enum Taken {

@@ -6,7 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
@@ -55,12 +57,13 @@ const COLOR_SEPARATOR: COLORREF = rgb(60, 72, 100);
 const COLOR_PARKED_MARKER: COLORREF = rgb(218, 165, 68);
 
 pub enum RailAction {
-    Hover { hwnd: isize, expanded: bool },
-    Click { hwnd: isize, window: Option<WindowId> },
+    Hover { rail_id: u64, expanded: bool },
+    Click { rail_id: u64, window: Option<WindowId> },
 }
 
 #[derive(Clone)]
 struct CachedRail {
+    rail_id: u64,
     view: RailView,
     scale: f64,
     hovered_item: Option<usize>,
@@ -69,6 +72,7 @@ struct CachedRail {
 }
 
 struct MonitorRail {
+    id: u64,
     hwnd: HWND,
     expanded: bool,
     visible: bool,
@@ -83,25 +87,28 @@ pub struct RailOverlays {
 
 thread_local! {
     static CLASS_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static NEXT_RAIL_ID: Cell<u64> = const { Cell::new(1) };
+    static RAIL_NOTIFY_PENDING: Cell<bool> = const { Cell::new(false) };
     static RAIL_CACHE: RefCell<HashMap<isize, CachedRail>> = RefCell::new(HashMap::new());
     static RAIL_ACTIONS: RefCell<VecDeque<RailAction>> = const { RefCell::new(VecDeque::new()) };
 }
 
-pub fn take_action() -> Option<RailAction> {
-    RAIL_ACTIONS.with(|actions| actions.borrow_mut().pop_front())
+pub fn drain_actions() -> Vec<RailAction> {
+    RAIL_NOTIFY_PENDING.with(|pending| pending.set(false));
+    RAIL_ACTIONS.with(|actions| actions.borrow_mut().drain(..).collect())
 }
 
 fn queue_action(action: RailAction) {
-    let was_empty = RAIL_ACTIONS.with(|actions| {
-        let mut queue = actions.borrow_mut();
-        queue.push_back(action);
-        queue.len() == 1
+    RAIL_ACTIONS.with(|actions| {
+        actions.borrow_mut().push_back(action);
     });
-    if was_empty {
+    if !RAIL_NOTIFY_PENDING.with(Cell::get) {
         let main = HWND(MAIN_WINDOW.with(Cell::get) as *mut std::ffi::c_void);
         if !main.is_invalid() {
             unsafe {
-                let _ = PostMessageW(Some(main), WM_APP_RAIL, WPARAM(0), LPARAM(0));
+                if PostMessageW(Some(main), WM_APP_RAIL, WPARAM(0), LPARAM(0)).is_ok() {
+                    RAIL_NOTIFY_PENDING.with(|pending| pending.set(true));
+                }
             }
         }
     }
@@ -112,8 +119,8 @@ impl RailOverlays {
         Self { overlays: HashMap::new() }
     }
 
-    pub fn set_expanded(&mut self, hwnd_key: isize, expanded: bool) -> bool {
-        let Some(entry) = self.overlays.values_mut().find(|r| r.hwnd.0 as isize == hwnd_key) else {
+    pub fn set_expanded(&mut self, rail_id: u64, expanded: bool) -> bool {
+        let Some(entry) = self.overlays.values_mut().find(|r| r.id == rail_id) else {
             return false;
         };
         if entry.expanded == expanded {
@@ -141,9 +148,14 @@ impl RailOverlays {
             let id = monitor.info.id.clone();
             if !self.overlays.contains_key(&id) {
                 let Some(hwnd) = create_overlay() else { continue };
+                let rail_id = NEXT_RAIL_ID.with(|next| {
+                    let id = next.get();
+                    next.set(id + 1);
+                    id
+                });
                 self.overlays.insert(
                     id.clone(),
-                    MonitorRail { hwnd, expanded: false, visible: false, last_frame: None, last_view: None },
+                    MonitorRail { id: rail_id, hwnd, expanded: false, visible: false, last_frame: None, last_view: None },
                 );
             }
             let Some(entry) = self.overlays.get_mut(&id) else { continue };
@@ -170,6 +182,7 @@ impl RailOverlays {
                 map.insert(
                     key,
                     CachedRail {
+                        rail_id: entry.id,
                         view: view.clone(),
                         scale,
                         hovered_item,
@@ -213,6 +226,8 @@ impl RailOverlays {
         for (_, entry) in self.overlays.drain() {
             destroy_overlay(entry.hwnd);
         }
+        RAIL_ACTIONS.with(|actions| actions.borrow_mut().clear());
+        RAIL_NOTIFY_PENDING.with(|pending| pending.set(false));
     }
 }
 
@@ -259,19 +274,28 @@ fn destroy_overlay(hwnd: HWND) {
 fn create_overlay() -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
-        CLASS_REGISTERED.with(|registered| {
-            if !registered.get() {
-                let class = WNDCLASSW {
-                    lpfnWndProc: Some(rail_wnd_proc),
-                    hInstance: instance.into(),
-                    lpszClassName: RAIL_CLASS,
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    ..Default::default()
-                };
-                RegisterClassW(&class);
+        let registered_ok = CLASS_REGISTERED.with(|registered| {
+            if registered.get() {
+                return true;
+            }
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(rail_wnd_proc),
+                hInstance: instance.into(),
+                lpszClassName: RAIL_CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS {
                 registered.set(true);
+                true
+            } else {
+                crate::logging::line(&format!("window rail class registration failed: {:?}", GetLastError()));
+                false
             }
         });
+        if !registered_ok {
+            return None;
+        }
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             RAIL_CLASS,
@@ -290,10 +314,11 @@ fn create_overlay() -> Option<HWND> {
     }
 }
 
-fn cursor_screen_pos(lparam: LPARAM, origin: Rect) -> (f64, f64) {
+fn cursor_screen_pos(lparam: LPARAM, view_frame: Rect) -> (f64, f64) {
+    let origin = view_frame.rounded();
     let x = (lparam.0 & 0xFFFF) as i16 as f64;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64;
-    (origin.x + x, origin.y + y)
+    (origin.x + x + 0.5, origin.y + y + 0.5)
 }
 
 fn utf16_text(text: &str) -> Vec<u16> {
@@ -309,9 +334,11 @@ unsafe extern "system" fn rail_wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM
             let mut need_track = false;
             let mut request_expand = false;
             let mut hover_changed = false;
+            let mut rail_id = 0;
             RAIL_CACHE.with(|cache| {
                 let mut map = cache.borrow_mut();
                 let Some(cached) = map.get_mut(&key) else { return };
+                rail_id = cached.rail_id;
                 if !cached.tracking_leave {
                     cached.tracking_leave = true;
                     need_track = true;
@@ -337,10 +364,19 @@ unsafe extern "system" fn rail_wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
-                let _ = TrackMouseEvent(&mut event);
+                if TrackMouseEvent(&mut event).is_err() {
+                    RAIL_CACHE.with(|cache| {
+                        if let Some(cached) = cache.borrow_mut().get_mut(&key) {
+                            cached.tracking_leave = false;
+                            cached.expand_requested = false;
+                        }
+                    });
+                    request_expand = false;
+                    crate::logging::line("window rail TrackMouseEvent failed");
+                }
             }
-            if request_expand {
-                queue_action(RailAction::Hover { hwnd: key, expanded: true });
+            if request_expand && rail_id != 0 {
+                queue_action(RailAction::Hover { rail_id, expanded: true });
             } else if hover_changed {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -349,9 +385,11 @@ unsafe extern "system" fn rail_wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM
         WM_MOUSELEAVE => {
             let mut request_collapse = false;
             let mut hover_changed = false;
+            let mut rail_id = 0;
             RAIL_CACHE.with(|cache| {
                 let mut map = cache.borrow_mut();
                 let Some(cached) = map.get_mut(&key) else { return };
+                rail_id = cached.rail_id;
                 cached.tracking_leave = false;
                 cached.expand_requested = false;
                 if cached.hovered_item.take().is_some() {
@@ -361,8 +399,8 @@ unsafe extern "system" fn rail_wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM
                     request_collapse = true;
                 }
             });
-            if request_collapse {
-                queue_action(RailAction::Hover { hwnd: key, expanded: false });
+            if request_collapse && rail_id != 0 {
+                queue_action(RailAction::Hover { rail_id, expanded: false });
             } else if hover_changed {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -376,10 +414,10 @@ unsafe extern "system" fn rail_wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM
                 cached.expand_requested = false;
                 cached.hovered_item = None;
                 let (sx, sy) = cursor_screen_pos(lparam, cached.view.frame);
-                Some(hit_test(&cached.view, sx, sy))
+                Some((cached.rail_id, hit_test(&cached.view, sx, sy)))
             });
-            if let Some(window) = hit {
-                queue_action(RailAction::Click { hwnd: key, window });
+            if let Some((rail_id, window)) = hit {
+                queue_action(RailAction::Click { rail_id, window });
             }
             LRESULT(0)
         }

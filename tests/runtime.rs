@@ -837,3 +837,77 @@ fn preview_renders_window_rail_notch_on_configured_edge() {
     assert!(diff(&c_right, &c_off, right_notch) > 0, "right notch pixels must change when enabled on right");
     assert_eq!(diff(&c_right, &c_off, left_notch), 0, "left edge stays untouched for right rail");
 }
+
+#[test]
+fn minimizing_one_of_two_tiled_windows_expands_remaining_and_updates_status() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let viewport = desktop.state.space(0).viewport;
+    assert!(desktop.state.status_line().ends_with("column 2/2"));
+
+    let effects = desktop.state.window_minimized(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(a));
+    assert!(desktop.state.status_line().ends_with("column 1/1"));
+    let frame = desktop.frame_of(a).unwrap();
+    assert!((frame.width - (viewport.width - 16.0)).abs() < 1e-6, "{frame:?}");
+}
+
+#[test]
+fn closing_last_visible_window_does_not_focus_or_restore_minimized_window() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    desktop.state.window_minimized(a);
+    assert!(desktop.state.windows.get(&a).unwrap().minimized);
+
+    let effects = desktop.state.window_closed(b);
+    assert_eq!(effects.focus, None);
+    assert!(desktop.state.windows.get(&a).unwrap().minimized);
+    assert!(desktop.state.active_workspace(0).is_empty());
+}
+
+#[test]
+fn minimizing_all_windows_switching_workspace_and_clicking_rail_restores_slot() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let ws1_id = desktop.state.monitors[0].workspaces[0].id.clone();
+
+    desktop.state.window_minimized(a);
+    desktop.state.window_minimized(b);
+    desktop.press("mod-u");
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+    assert_eq!(desktop.state.monitors[0].workspaces[0].id, ws1_id, "workspace with minimized windows stays alive");
+
+    // Click minimized b in rail -> switches back to ws1 and restores b at its slot.
+    let effects = desktop.state.activate_from_rail(b);
+    assert_eq!(effects.restore, Some(b));
+    assert_eq!(effects.focus, Some(b));
+    assert_eq!(desktop.state.monitors[0].active, ws1_id);
+    assert_eq!(desktop.state.monitors[0].workspaces[0].columns[0].windows, vec![b]);
+
+    // Restoring a inserts it back at column index 0 (before b).
+    let effects = desktop.state.window_restored(a);
+    assert_eq!(effects.focus, Some(a));
+    assert_eq!(
+        desktop.state.monitors[0].workspaces[0].columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(),
+        vec![a, b]
+    );
+}
+
+#[test]
+fn closing_minimized_window_removes_it_and_allows_workspace_pruning() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let ws1_id = desktop.state.monitors[0].workspaces[0].id.clone();
+    desktop.state.window_minimized(a);
+    desktop.press("mod-u");
+    desktop.open("b.exe", "B");
+    assert!(desktop.state.find_workspace(&ws1_id).is_some());
+
+    desktop.state.window_closed(a);
+    assert!(!desktop.state.windows.contains_key(&a));
+    assert!(desktop.state.find_workspace(&ws1_id).is_none());
+}

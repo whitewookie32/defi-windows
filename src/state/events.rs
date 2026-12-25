@@ -47,6 +47,26 @@ impl State {
                     window.manual_floating_override = None;
                 }
             }
+            if self.locate(id).is_none() {
+                if let Some(managed) = self.windows.get(&id) {
+                    if managed.minimized {
+                        let mi = managed
+                            .minimized_monitor
+                            .as_deref()
+                            .and_then(|mid| self.monitors.iter().position(|m| m.info.id == mid))
+                            .unwrap_or(self.focused_monitor);
+                        let viewport = self.space(mi).viewport;
+                        let original = managed.original_frame;
+                        if let Some(managed) = self.windows.get_mut(&id) {
+                            managed.minimized_was_floating = floating;
+                            managed.floating_frame = floating.then(|| {
+                                managed.floating_frame.unwrap_or_else(|| restored_float_frame(original, viewport))
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             self.move_window_layer(id, floating);
         }
     }
@@ -130,6 +150,11 @@ impl State {
                 extra_cycle_width: decision.initial_column_width.filter(|_| decision.include_initial_width_in_cycle),
                 minimized: false,
                 minimized_workspace: None,
+                minimized_monitor: None,
+                minimized_was_floating: false,
+                minimized_column_index: None,
+                minimized_column_width: None,
+                minimized_seq: 0,
             },
         );
         let ws = &mut self.monitors[mi].workspaces[wi];
@@ -178,6 +203,13 @@ impl State {
         let mut effects = Effects::default();
         let Some((mi, wi)) = self.locate(window) else {
             self.windows.remove(&window);
+            if self.focused_window == Some(window) {
+                self.focused_window = None;
+            }
+            if self.previous_window == Some(window) {
+                self.previous_window = None;
+            }
+            self.maintain_workspaces();
             return effects;
         };
         let was_selected = mi == self.focused_monitor
@@ -196,60 +228,109 @@ impl State {
         effects
     }
 
-    /// OS minimized a managed window: retain it for the Window Rail instead of dropping it.
+    /// OS minimized a managed window: remove it from its workspace strip/floating list
+    /// while retaining metadata in `State` for Window Rail recovery.
     pub fn window_minimized(&mut self, window: WindowId) -> Effects {
         let mut effects = Effects::default();
         let Some((mi, wi)) = self.locate(window) else { return effects };
+        let mon_id = self.monitors[mi].info.id.clone();
         let ws_id = self.monitors[mi].workspaces[wi].id.clone();
+        let space = self.space(mi);
+        let ws = &self.monitors[mi].workspaces[wi];
         let was_selected = mi == self.focused_monitor
             && self.is_active(mi, wi)
-            && self.monitors[mi].workspaces[wi].selected_window() == Some(window);
+            && ws.selected_window() == Some(window);
+        let was_floating = ws.floating.contains(&window);
+        let (col_index, col_width) = if was_floating {
+            (None, None)
+        } else {
+            let idx = ws.column_of(window);
+            let width = idx.map(|i| (ws.columns[i].width, ws.columns[i].automatic_width));
+            (idx, width)
+        };
+        self.monitors[mi].workspaces[wi].remove_window(window, &space);
+        let seq = self.next_minimized_seq;
+        self.next_minimized_seq += 1;
         if let Some(managed) = self.windows.get_mut(&window) {
             managed.minimized = true;
             managed.minimized_workspace = Some(ws_id);
+            managed.minimized_monitor = Some(mon_id);
+            managed.minimized_was_floating = was_floating;
+            managed.minimized_column_index = col_index;
+            managed.minimized_column_width = col_width;
+            managed.minimized_seq = seq;
         }
         if self.focused_window == Some(window) {
             self.focused_window = None;
         }
-        let next = if was_selected {
-            let ws = &self.monitors[mi].workspaces[wi];
-            let all: Vec<WindowId> = ws
-                .columns
-                .iter()
-                .flat_map(|c| c.windows.iter().copied())
-                .chain(ws.floating.iter().copied())
-                .collect();
-            let pos = all.iter().position(|&id| id == window).unwrap_or(0);
-            let visible = |id: &&WindowId| !self.windows.get(*id).is_some_and(|w| w.minimized);
-            all[pos + 1..].iter().find(visible).or_else(|| all[..pos].iter().rev().find(visible)).copied()
-        } else {
-            None
-        };
-        if let Some(next) = next {
-            self.monitors[mi].workspaces[wi].select(next);
-            self.settle(&mut effects, true);
-        } else {
-            self.settle(&mut effects, false);
-        }
+        self.settle(&mut effects, was_selected);
         effects
     }
 
-    /// OS restored a minimized managed window: show its workspace, select it, and focus it.
+    /// OS restored a minimized managed window: re-insert it at its saved workspace/layer/slot,
+    /// show that workspace, select it, and focus it.
     pub fn window_restored(&mut self, window: WindowId) -> Effects {
         let mut effects = Effects::default();
-        let Some(managed) = self.windows.get_mut(&window) else { return effects };
-        managed.minimized = false;
-        managed.minimized_workspace = None;
-        if let Some((mi, wi)) = self.locate(window) {
-            self.activate(mi, wi);
-            self.monitors[mi].workspaces[wi].select(window);
-            self.settle(&mut effects, true);
+        let Some(managed) = self.windows.get(&window) else { return effects };
+        if !managed.minimized {
+            if let Some((mi, wi)) = self.locate(window) {
+                self.activate(mi, wi);
+                self.monitors[mi].workspaces[wi].select(window);
+                self.settle(&mut effects, true);
+            }
+            return effects;
         }
+        let managed = self.windows.get_mut(&window).unwrap();
+        managed.minimized = false;
+        let ws_id = managed.minimized_workspace.take();
+        let mon_id = managed.minimized_monitor.take();
+        let was_floating = managed.minimized_was_floating;
+        managed.minimized_was_floating = false;
+        let col_idx = managed.minimized_column_index.take();
+        let col_width = managed.minimized_column_width.take();
+        managed.minimized_seq = 0;
+
+        let (mi, wi) = ws_id
+            .as_deref()
+            .and_then(|id| self.find_workspace(id))
+            .or_else(|| {
+                mon_id.as_deref().and_then(|id| {
+                    self.monitors
+                        .iter()
+                        .position(|m| m.info.id == id)
+                        .map(|mi| (mi, self.monitors[mi].active_index()))
+                })
+            })
+            .unwrap_or_else(|| (self.focused_monitor, self.monitors[self.focused_monitor].active_index()));
+        let space = self.space(mi);
+        if was_floating {
+            let original = self.windows.get(&window).map(|w| w.original_frame).unwrap_or(space.viewport);
+            if let Some(managed) = self.windows.get_mut(&window) {
+                if managed.floating_frame.is_none() {
+                    managed.floating_frame = Some(restored_float_frame(original, space.viewport));
+                }
+            }
+            let ws = &mut self.monitors[mi].workspaces[wi];
+            ws.floating.push(window);
+            ws.focused_floating = ws.floating.len() - 1;
+            ws.focused_layer = FocusLayer::Floating;
+        } else {
+            let (width, automatic_width) =
+                col_width.unwrap_or((ColumnWidth::Fraction(self.config.layout.default_column_width), true));
+            let column = Column { automatic_width, ..Column::new(window, width) };
+            let index = col_idx.unwrap_or(self.monitors[mi].workspaces[wi].columns.len());
+            self.monitors[mi].workspaces[wi].insert_column_at(index, column, true, &space);
+        }
+        self.activate(mi, wi);
+        self.settle(&mut effects, true);
         effects
     }
 
     /// Native focus moved to a managed window: show its workspace and scroll it into view.
     pub fn window_focused(&mut self, window: WindowId) -> Effects {
+        if self.windows.get(&window).is_some_and(|w| w.minimized) {
+            return self.window_restored(window);
+        }
         let mut effects = Effects::default();
         let Some((mi, wi)) = self.locate(window) else { return effects };
         let already = mi == self.focused_monitor
@@ -345,9 +426,9 @@ impl State {
         let Some((_, frame)) = ws.frames(&space).into_iter().find(|(id, _)| *id == window) else {
             return false;
         };
-        let viewport = space.viewport;
-        let hidden = (viewport.x - frame.x).max(0.0) + (frame.right() - viewport.right()).max(0.0);
-        hidden / viewport.width <= self.config.input.focus_follows_mouse_max_scroll_amount + 1e-9
+        let bounds = super::plan::visible_strip_bounds(ws, &space);
+        let hidden = (bounds.x - frame.x).max(0.0) + (frame.right() - bounds.right()).max(0.0);
+        hidden / bounds.width <= self.config.input.focus_follows_mouse_max_scroll_amount + 1e-9
     }
 
     pub(super) fn toggle_floating(&mut self, monitor: usize) {

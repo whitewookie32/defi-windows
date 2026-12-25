@@ -54,11 +54,14 @@ executable is in `floating_apps`; choosing it adds or removes the app and update
 its open windows immediately.
 
 A window that is alone on its desktop fills the screen (inside the gaps). When a
-second window opens, the two split the screen side by side; a window you resized
-or set a width for keeps it, and the other takes the space left. When one closes
-again, the remaining window fills the screen again. A third window scrolls the
-strip at the normal widths. Turn this off with
-**A lone window fills the screen** in Settings (`[layout] fill_single_window`).
+second automatic window opens, the two split the centered **Display Fill** strip
+(`two_window_split`, default 50/50); a window you resized or set a width for keeps it,
+and the other takes the space left. A third automatic window switches to a centered
+3-column split (`three_window_center`, default 20/60/20). With four or more windows,
+the strip scrolls at normal column widths. When windows close back down to three,
+two, or one, the remaining windows expand automatically. Turn auto-splits and
+single-window fill off with **A lone window fills the screen** in Settings
+(`[layout] fill_single_window`).
 
 To start it with Windows, put a shortcut to `defi.exe` in `shell:startup`.
 
@@ -142,8 +145,8 @@ Defi's own. Defi reloads the file as soon as it changes.
 
 The window itself can be driven headless too, with Rune's flags. Each control's key is
 its setting's id; the sidebar's are `group-general`, `group-layout`, `group-mouse`,
-`group-animation`, `group-workspaces` and `group-shortcuts`; the buttons are `save`,
-`revert` and `open-file`.
+`group-animation`, `group-workspaces`, `group-shortcuts` and `group-studio` (also
+reachable via `--scene studio`); the buttons are `save`, `revert` and `open-file`.
 
 ```powershell
 defi-settings --scene layout --snap layout.png     # render a group to a PNG
@@ -172,11 +175,10 @@ this.
 Defi reads `%APPDATA%\defi\config.toml` and reloads it when it changes; an invalid
 file keeps the last valid configuration and shows the error in a notification. Saving
 settings or toggling a floating app against a missing config writes a minimal
-`config.toml` containing only the changed keys. **Open config file** creates a minimal
-starter `config.toml` when missing, pointing to `config.example.toml` in the install
-directory for the full commented reference (also printed by
-`defi --print-default-config`). Use another file with
-`defi --config path\to\config.toml`, and validate one with `defi --check-config`.
+`config.toml` containing only the changed keys. **Open config file** seeds a missing
+`config.toml` with the full commented `config.example.toml` (also bundled in the
+install directory and printed by `defi --print-default-config`). Use another file
+with `defi --config path\to\config.toml`, and validate one with `defi --check-config`.
 
 ```toml
 mod = "ctrl+alt"
@@ -225,7 +227,22 @@ Defi). Windows specifics:
   `cycle-windows next|previous`.
 - `[input] cycle_wheel` (default `true`) and `cycle_wheel_modifier` (default
   `"mod"`; also `"alt"`, `"cmd"`, `"ctrl+shift"` and so on) set wheel cycling.
-- `[layout] fill_single_window` (default `true`) lets a lone window fill the screen.
+- `[layout] fill_single_window` (default `true`) lets a lone window fill the screen
+  and enables automatic 2- and 3-window splits.
+- `[layout] fill_percent` (`1`–`100`, default `100`), `two_window_split`
+  (`0.25`–`0.75`, default `0.50`), and `three_window_center` (`0.40`–`0.70`, default
+  `0.60`) set the global defaults for **Display Fill** and automatic splits.
+- `[displays.<name>]` overrides `fill_percent`, `two_window_split`, and
+  `three_window_center` for a single monitor (matched case-insensitively, ignoring a
+  leading `\\.\`).
+- `[[saved_layouts]]` stores named presets scoped to an exact normalized **Display
+  Setup** (for example `setup = "DISPLAY1+DISPLAY2"` with `active = true` and
+  `[saved_layouts.displays.<name>]` overrides). **Layout Studio** in `defi-settings`
+  (`group-studio` / `--scene studio`) previews displays and manages these presets.
+- `[rail]` configures the **Window Rail** overlay (`enabled`, default `true`; `edge`,
+  `"left"` or `"right"`, default `"left"`). The resting edge notch reserves `0 px` in
+  the tiling layout and expands on hover to list active, parked, floating, and
+  minimized windows.
 - Sleep, wake and docks: when a monitor goes away, its workspaces move to the
   primary monitor. When it comes back, they return to it with their windows, and it
   shows the workspace it was showing before. A monitor is recognised by its device
@@ -285,8 +302,8 @@ macOS and Linux too.
 | --- | --- |
 | `src/layout/` | Columns, stacks, widths, frames and scroll targets (port of DefiCore) |
 | `src/state/` | Monitors, workspaces, window lifecycle and every command |
-| `src/config/`, `src/keys.rs`, `src/commands.rs` | Config file, shortcuts, command strings |
-| `src/classify.rs`, `src/parking.rs`, `src/anim.rs` | Which windows tile, where hidden ones wait, spring motion |
+| `src/config/`, `src/keys.rs`, `src/commands.rs` | Config file, validated atomic store (`src/config/store.rs`), shortcuts, command strings |
+| `src/classify.rs`, `src/rail.rs`, `src/anim.rs` | Which windows tile, Window Rail model, spring motion |
 | `src/settings.rs` | The settings window's options and how edits are written back |
 | `src/platform/` | Windows only: event hooks, hotkeys, window placement, tray, native settings window |
 | `settings-ui/` | `defi-settings.exe`: the Rune settings window and its `--get`/`--set` command line |

@@ -300,7 +300,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             }
             return LRESULT(1);
         }
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            MAIN_WINDOW.with(|w| w.set(0));
+            PostQuitMessage(0);
+        }
         other if other != 0 && other == TASKBAR_CREATED.with(Cell::get) => with_app(|app| app.tray.add()),
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
@@ -756,6 +759,7 @@ impl App {
     }
 
     fn apply(&mut self, effects: Effects) {
+        let mut rail_synced = false;
         if effects.toggle_float_app.is_some() {
             let floating_apps = self.state.config.floating_apps.clone();
             self.persist_floating_apps(&floating_apps);
@@ -765,6 +769,7 @@ impl App {
         }
         if effects.relayout {
             self.relayout(true);
+            rail_synced = !self.paused;
         }
         if let Some(window) = effects.focus {
             if win::focus(window) && effects.warp_pointer {
@@ -789,15 +794,17 @@ impl App {
         }
         if effects.reload_config {
             self.reload_config(true);
+            rail_synced = true;
         }
         if effects.toggle_pause {
             self.set_paused(!self.paused);
+            rail_synced = true;
         }
         if effects.quit {
             unsafe {
                 let _ = DestroyWindow(self.window);
             }
-        } else {
+        } else if !rail_synced {
             self.sync_rail();
         }
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if self.paused { " (paused)" } else { "" }));
@@ -922,18 +929,18 @@ impl App {
     }
 
     fn drain_rail_actions(&mut self) {
-        while let Some(action) = rail::take_action() {
+        for action in rail::drain_actions() {
             if self.paused {
                 continue;
             }
             match action {
-                rail::RailAction::Hover { hwnd, expanded } => {
-                    if self.rail.set_expanded(hwnd, expanded) {
+                rail::RailAction::Hover { rail_id, expanded } => {
+                    if self.rail.set_expanded(rail_id, expanded) {
                         self.sync_rail();
                     }
                 }
-                rail::RailAction::Click { hwnd, window } => {
-                    let collapsed = self.rail.set_expanded(hwnd, false);
+                rail::RailAction::Click { rail_id, window } => {
+                    let collapsed = self.rail.set_expanded(rail_id, false);
                     if let Some(window) = window {
                         let effects = self.state.activate_from_rail(window);
                         self.apply(effects);

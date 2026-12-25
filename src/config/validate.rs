@@ -7,7 +7,10 @@ use crate::commands::{parse_command, Command, WorkspaceTarget};
 use crate::keys::{default_keys, merging_key_bindings, normalized_accelerator};
 
 use super::schema::{Binding, Config, DisplayLayoutConfig, DYNAMIC_WORKSPACE_PREFIX};
-use super::{normalize_display_name, normalize_setup_key};
+use super::{
+    normalize_display_name, normalize_setup_key, FILL_PERCENT_RANGE, THREE_WINDOW_CENTER_RANGE,
+    TWO_WINDOW_SPLIT_RANGE,
+};
 
 /// `#AARRGGBB` or `0xAARRGGBB`.
 pub fn parse_border_color(value: &str) -> Option<u32> {
@@ -69,9 +72,9 @@ impl Config {
         if !["never", "always", "on-overflow"].contains(&layout.center_focused_column.as_str()) {
             return invalid("layout.center_focused_column");
         }
-        check_range(&layout.fill_percent, 40.0..=100.0, "layout.fill_percent")?;
-        check_range(&layout.two_window_split, 0.25..=0.75, "layout.two_window_split")?;
-        check_range(&layout.three_window_center, 0.40..=0.70, "layout.three_window_center")?;
+        check_range(&layout.fill_percent, FILL_PERCENT_RANGE, "layout.fill_percent")?;
+        check_range(&layout.two_window_split, TWO_WINDOW_SPLIT_RANGE, "layout.two_window_split")?;
+        check_range(&layout.three_window_center, THREE_WINDOW_CENTER_RANGE, "layout.three_window_center")?;
         check_range(&layout.gaps, 0.0..=256.0, "layout.gaps")?;
         for (key, value) in [
             ("layout.outer_top_gap", layout.outer_top_gap),
@@ -130,10 +133,17 @@ impl Config {
             if name.is_empty() {
                 return invalid("saved_layouts.name");
             }
-            let setup = normalize_setup_key(&layout.setup);
-            if layout.setup.trim().is_empty() || setup.is_empty() {
+            if layout.setup.trim().is_empty() {
                 return invalid("saved_layouts.setup");
             }
+            let mut seen_setup_displays = HashSet::new();
+            for token in layout.setup.split('+') {
+                let norm = normalize_display_name(token);
+                if norm.is_empty() || !seen_setup_displays.insert(norm) {
+                    return invalid("saved_layouts.setup");
+                }
+            }
+            let setup = normalize_setup_key(&layout.setup);
             if !seen_layouts.insert((setup.clone(), name.to_ascii_lowercase())) {
                 return Err(format!("duplicate saved layout: {name} for setup {setup}"));
             }
@@ -294,13 +304,13 @@ impl Config {
 
 fn validate_display_layout(prefix: &str, cfg: &DisplayLayoutConfig) -> Result<(), String> {
     if let Some(fill_percent) = cfg.fill_percent {
-        check_range(&fill_percent, 40.0..=100.0, &format!("{prefix}.fill_percent"))?;
+        check_range(&fill_percent, FILL_PERCENT_RANGE, &format!("{prefix}.fill_percent"))?;
     }
     if let Some(two_window_split) = cfg.two_window_split {
-        check_range(&two_window_split, 0.25..=0.75, &format!("{prefix}.two_window_split"))?;
+        check_range(&two_window_split, TWO_WINDOW_SPLIT_RANGE, &format!("{prefix}.two_window_split"))?;
     }
     if let Some(three_window_center) = cfg.three_window_center {
-        check_range(&three_window_center, 0.40..=0.70, &format!("{prefix}.three_window_center"))?;
+        check_range(&three_window_center, THREE_WINDOW_CENTER_RANGE, &format!("{prefix}.three_window_center"))?;
     }
     Ok(())
 }

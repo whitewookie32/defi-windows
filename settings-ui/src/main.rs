@@ -114,8 +114,26 @@ impl App {
             .collect()
     }
 
+    fn field_dirty(&self, index: usize) -> bool {
+        let now = match FIELDS[index].kind {
+            Kind::Toggle | Kind::Choice(_) => &self.values[index],
+            _ => &self.edits[index].text,
+        };
+        now.trim() != self.saved[index].trim()
+    }
+
+    fn refresh_saved_settings(&mut self, values: Vec<String>) {
+        for (i, value) in values.into_iter().enumerate() {
+            if !self.field_dirty(i) {
+                self.values[i] = value.clone();
+                self.edits[i] = TextEdit::new(&value);
+            }
+            self.saved[i] = value;
+        }
+    }
+
     pub fn dirty(&self) -> bool {
-        self.current().iter().zip(&self.saved).any(|(now, was)| now.trim() != was.trim())
+        (0..FIELDS.len()).any(|i| self.field_dirty(i))
     }
 
     pub fn any_dirty(&self) -> bool {
@@ -125,41 +143,51 @@ impl App {
     /// Writes what changed since the last load into the file as it is now, so edits made
     /// elsewhere meanwhile stay. Defi notices the file change and reloads.
     pub fn save(&mut self) {
-        let mut wrote = false;
-        if self.dirty() {
-            match store::save_settings(config_path(), &self.saved, &self.current()) {
-                Ok((config, text)) => {
-                    self.reset_to(settings::values(&config, &text));
-                    self.studio.config = config;
-                    wrote = true;
-                }
+        self.save_to(config_path());
+    }
+
+    fn save_to(&mut self, path: &Path) {
+        let settings_dirty = self.dirty();
+        let studio_dirty = self.studio.dirty();
+        if !settings_dirty && !studio_dirty {
+            return;
+        }
+        let studio_patch = if studio_dirty {
+            match self.studio.build_draft_patch() {
+                Ok(patch) => patch,
                 Err(error) => {
                     self.status = Status::Error(error);
                     return;
                 }
             }
+        } else {
+            None
+        };
+        let current = self.current();
+        let settings_diff = settings_dirty.then_some((self.saved.as_slice(), current.as_slice()));
+        if settings_diff.is_none() && studio_patch.is_none() {
+            return;
         }
-        if self.studio.dirty() {
-            match self.studio.persist_drafts(config_path()) {
-                Ok((config, text)) => {
-                    self.reset_to(settings::values(&config, &text));
-                    wrote = true;
-                }
-                Err(error) => {
-                    self.status = Status::Error(error);
-                    return;
-                }
+        match store::save_settings_and_studio(path, settings_diff, studio_patch.as_ref()) {
+            Ok((config, text)) => {
+                self.reset_to(settings::values(&config, &text));
+                self.studio.sync_config(config);
+                self.status = Status::Saved;
             }
-        }
-        if wrote {
-            self.status = Status::Saved;
+            Err(error) => {
+                self.status = Status::Error(error);
+            }
         }
     }
 
     pub fn save_layout(&mut self) {
-        match self.studio.save_named_layout(config_path()) {
+        self.save_layout_to(config_path());
+    }
+
+    fn save_layout_to(&mut self, path: &Path) {
+        match self.studio.save_named_layout(path) {
             Ok((config, text)) => {
-                self.reset_to(settings::values(&config, &text));
+                self.refresh_saved_settings(settings::values(&config, &text));
                 self.status = Status::Saved;
             }
             Err(error) => self.status = Status::Error(error),
@@ -167,9 +195,13 @@ impl App {
     }
 
     pub fn activate_layout(&mut self, name: &str) {
-        match self.studio.activate_layout(config_path(), name) {
+        self.activate_layout_to(config_path(), name);
+    }
+
+    fn activate_layout_to(&mut self, path: &Path, name: &str) {
+        match self.studio.activate_layout(path, name) {
             Ok((config, text)) => {
-                self.reset_to(settings::values(&config, &text));
+                self.refresh_saved_settings(settings::values(&config, &text));
                 self.status = Status::Saved;
             }
             Err(error) => self.status = Status::Error(error),
@@ -296,4 +328,120 @@ fn main() {
         poll: None,
         on_key: Some(on_key),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "defi-app-test-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app_from(path: &Path) -> App {
+        let (config, source) = store::load_with_source(path).unwrap();
+        let values = settings::values(&config, &source);
+        let mut app = App {
+            page: Page::Settings(0),
+            saved: Vec::new(),
+            values: Vec::new(),
+            edits: Vec::new(),
+            studio: studio::StudioState::new(config, Vec::new()),
+            status: Status::Idle,
+        };
+        app.reset_to(values);
+        app
+    }
+
+    fn field_index(id: &str) -> usize {
+        FIELDS.iter().position(|f| f.id() == id).unwrap()
+    }
+
+    #[test]
+    fn saving_layout_fill_percent_keeps_studio_clean_and_avoids_display_override() {
+        let dir = TempDir::new("fill-sync");
+        let path = dir.path("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut app = app_from(&path);
+
+        let fill_idx = field_index("layout.fill_percent");
+        app.edits[fill_idx] = TextEdit::new("80");
+        app.save_to(&path);
+
+        assert_eq!(app.status, Status::Saved);
+        assert!(!app.dirty());
+        assert!(!app.studio.dirty());
+        assert_eq!(app.studio.fill_edit.text, "80");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.layout.fill_percent, 80.0);
+        assert!(config.displays.is_empty(), "must not create [displays.*] override: {text}");
+    }
+
+    #[test]
+    fn invalid_studio_fill_with_dirty_settings_writes_nothing() {
+        let dir = TempDir::new("atomic-reject");
+        let path = dir.path("config.toml");
+        let initial = "[layout]\ngaps = 8\n";
+        std::fs::write(&path, initial).unwrap();
+        let mut app = app_from(&path);
+
+        let gaps_idx = field_index("layout.gaps");
+        app.edits[gaps_idx] = TextEdit::new("16");
+        app.studio.fill_edit = TextEdit::new("0");
+        app.save_to(&path);
+
+        assert!(matches!(app.status, Status::Error(ref e) if e.contains("Display Fill")));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    }
+
+    #[test]
+    fn save_and_activate_layout_preserve_unsaved_settings_edits() {
+        let dir = TempDir::new("preserve-edits");
+        let path = dir.path("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut app = app_from(&path);
+
+        let gaps_idx = field_index("layout.gaps");
+        app.edits[gaps_idx] = TextEdit::new("20");
+        app.studio.layout_name = TextEdit::new("First");
+        app.save_layout_to(&path);
+        assert_eq!(app.status, Status::Saved);
+        assert_eq!(app.edits[gaps_idx].text, "20");
+        assert!(app.dirty());
+
+        app.studio.adjust_fill(-10.0);
+        app.studio.layout_name = TextEdit::new("Second");
+        app.save_layout_to(&path);
+        assert_eq!(app.edits[gaps_idx].text, "20");
+
+        app.activate_layout_to(&path, "First");
+        assert_eq!(app.status, Status::Saved);
+        assert_eq!(app.edits[gaps_idx].text, "20");
+        assert!(app.dirty());
+        assert_eq!(Config::load(&path).unwrap().layout.gaps, 8.0);
+    }
 }

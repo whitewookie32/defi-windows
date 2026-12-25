@@ -311,14 +311,12 @@ fn store_persist_floating_apps_writes_minimal_file_and_deduplicates_names() {
 }
 
 #[test]
-fn store_ensure_starter_file_creates_minimal_pointer_without_overwriting() {
+fn store_ensure_starter_file_seeds_example_config_without_overwriting() {
     let dir = TempDir::new("starter");
     let starter = dir.path("nested/config.toml");
     store::ensure_starter_file(&starter).unwrap();
     let created = std::fs::read_to_string(&starter).unwrap();
-    assert!(created.contains("config.example.toml"), "{created}");
-    assert!(created.len() < EXAMPLE_CONFIG.len());
-    assert!(!created.contains("[layout]"));
+    assert_eq!(created, EXAMPLE_CONFIG);
     Config::parse(&created).unwrap();
 
     let custom = "# User config\n[layout]\ngaps = 12\n";
@@ -355,7 +353,7 @@ fn layout_fill_and_split_fields_round_trip_through_settings() {
     assert_eq!(cfg.layout.two_window_split, 0.6);
     assert_eq!(cfg.layout.three_window_center, 0.55);
     assert!(!text.contains("[animation]"));
-    assert!(store::set_settings(&path, &assign(&[("layout.fill_percent", "20")])).is_err());
+    assert!(store::set_settings(&path, &assign(&[("layout.fill_percent", "0")])).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
 
@@ -385,7 +383,7 @@ fill_percent = 90
     std::fs::write(&path, initial).unwrap();
 
     // Invalid display update leaves disk untouched.
-    let bad_display = DisplayLayoutConfig { fill_percent: Some(25.0), ..Default::default() };
+    let bad_display = DisplayLayoutConfig { fill_percent: Some(0.0), ..Default::default() };
     assert!(store::update_display_layout(&path, "DISPLAY1", &bad_display).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
 
@@ -484,4 +482,59 @@ fn rail_settings_round_trip_and_validate_edge() {
     assert!(!parsed.rail.enabled);
     assert_eq!(parsed.rail.edge, "right");
     assert!(set(&config, "", &assign(&[("rail.edge", "top")])).is_err());
+}
+
+#[test]
+fn inline_tables_and_saved_layout_comments_are_preserved() {
+    use std::collections::BTreeMap;
+    use defi::config::{DisplayLayoutConfig, SavedLayoutConfig};
+
+    let dir = TempDir::new("inline-comments");
+    let path = dir.path("config.toml");
+    let initial = r#"layout = { gaps = 8, fill_percent = 90 }
+displays = { DISPLAY1 = { fill_percent = 80, two_window_split = 0.6 }, DISPLAY2 = { fill_percent = 75 } }
+
+[[saved_layouts]]
+name = "Daily"
+setup = "DISPLAY1"
+active = true
+
+[saved_layouts.displays.'\\.\display1']
+# Keep this display comment.
+fill_percent = 85 # Keep trailing note.
+two_window_split = 0.55
+"#;
+    std::fs::write(&path, initial).unwrap();
+
+    // settings::apply preserves inline [layout] table and sibling keys.
+    let cfg = Config::load(&path).unwrap();
+    let updated_text = set(&cfg, initial, &assign(&[("layout.fill_percent", "70")])).unwrap();
+    let parsed = Config::parse(&updated_text).unwrap();
+    assert_eq!(parsed.layout.gaps, 8.0);
+    assert_eq!(parsed.layout.fill_percent, 70.0);
+    assert!(updated_text.contains("gaps = 8"), "{updated_text}");
+
+    // update_display_layout preserves sibling entries and untouched fields in inline tables.
+    let d1 = DisplayLayoutConfig { fill_percent: Some(65.0), two_window_split: Some(0.6), three_window_center: None };
+    let cfg = store::update_display_layout(&path, "DISPLAY1", &d1).unwrap();
+    assert_eq!(cfg.displays.get("DISPLAY1").and_then(|d| d.fill_percent), Some(65.0));
+    assert_eq!(cfg.displays.get("DISPLAY1").and_then(|d| d.two_window_split), Some(0.6));
+    assert_eq!(cfg.displays.get("DISPLAY2").and_then(|d| d.fill_percent), Some(75.0));
+
+    // upsert_saved_layout patches non-canonical key in place and preserves comments.
+    let layout = SavedLayoutConfig {
+        name: "Daily".into(),
+        setup: "DISPLAY1".into(),
+        active: true,
+        displays: BTreeMap::from([(
+            "DISPLAY1".into(),
+            DisplayLayoutConfig { fill_percent: Some(72.0), two_window_split: Some(0.55), three_window_center: None },
+        )]),
+    };
+    let cfg = store::upsert_saved_layout(&path, "DISPLAY1", &layout).unwrap();
+    assert_eq!(cfg.effective_display_layout("DISPLAY1", "DISPLAY1"), (72.0, 0.55, 0.6));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("# Keep this display comment."), "{raw}");
+    assert!(raw.contains("# Keep trailing note."), "{raw}");
+    assert!(raw.contains("DISPLAY2"), "{raw}");
 }

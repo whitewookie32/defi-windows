@@ -1,5 +1,5 @@
 use crate::geometry::Rect;
-use crate::layout::{WindowId, PARKED_SLIVER_WIDTH};
+use crate::layout::{Space, WindowId, Workspace, PARKED_SLIVER_WIDTH};
 
 use super::types::State;
 
@@ -35,12 +35,10 @@ impl State {
                 .collect();
             for ws in &monitor.workspaces {
                 let active = ws.id == monitor.active;
+                let bounds = visible_strip_bounds(ws, &space);
                 for (window, slot) in ws.frames(&space) {
-                    if self.windows.get(&window).is_some_and(|w| w.minimized) {
-                        continue;
-                    }
                     let frame = self.intrinsic_frame(window, slot);
-                    let parked = !active || is_parked(&slot, &space.viewport);
+                    let parked = !active || is_parked(&slot, &bounds);
                     let frame = match (parked, contain) {
                         (true, true) => contained_parked_frame(frame, monitor.info.frame, monitor.info.work_area, &others),
                         (true, false) => parked_frame(frame, monitor.info.frame, monitor.info.work_area, &others),
@@ -50,7 +48,7 @@ impl State {
                     placements.push(Placement { window, frame, parked });
                 }
                 for &window in &ws.floating {
-                    let Some(frame) = self.windows.get(&window).filter(|w| !w.minimized).and_then(|w| w.floating_frame) else { continue };
+                    let Some(frame) = self.windows.get(&window).and_then(|w| w.floating_frame) else { continue };
                     let frame = match (active, contain) {
                         (true, _) => frame,
                         (false, true) => contained_parked_frame(frame, monitor.info.frame, monitor.info.work_area, &others),
@@ -158,6 +156,14 @@ fn clip_to_display(frame: Rect, display: Rect, other_displays: &[Rect]) -> Rect 
         return frame;
     }
     Rect::new(left, frame.y, right - left, frame.height)
+}
+
+/// Horizontal intersection of the workspace's active strip with `space.viewport`.
+pub(super) fn visible_strip_bounds(ws: &Workspace, space: &Space) -> Rect {
+    let strip = ws.strip(space);
+    let left = strip.x.max(space.viewport.x);
+    let right = strip.right().min(space.viewport.right());
+    Rect::new(left, space.viewport.y, (right - left).max(1.0), space.viewport.height)
 }
 
 /// Whether a tiled frame shows no more than a sliver of the viewport.

@@ -61,7 +61,7 @@ pub fn build_rail(state: &State, monitor: usize, expanded: bool) -> Option<RailV
     };
     let mon = &state.monitors[monitor];
     let work = mon.info.work_area;
-    let scale = mon.info.scale;
+    let scale = mon.info.scale.max(0.5);
 
     let anchor = |width: f64, height: f64| {
         let clamped_h = height.min(work.height).max(0.0);
@@ -114,19 +114,28 @@ pub fn build_rail(state: &State, monitor: usize, expanded: bool) -> Option<RailV
         active_entries.push((window, kind));
     }
 
-    let mut minimized_entries: Vec<WindowId> = Vec::new();
-    for workspace in &mon.workspaces {
-        for window in workspace
-            .columns
-            .iter()
-            .flat_map(|c| c.windows.iter().copied())
-            .chain(workspace.floating.iter().copied())
-        {
-            if state.windows.get(&window).is_some_and(|w| w.minimized) {
-                minimized_entries.push(window);
-            }
-        }
-    }
+    let mon_id = mon.info.id.as_str();
+    let ws_belongs_to_any = |ws_id: &str| {
+        state.monitors.iter().any(|m| m.workspaces.iter().any(|ws| ws.id == ws_id))
+    };
+    let mon_exists = |id: &str| state.monitors.iter().any(|m| m.info.id == id);
+    let mut minimized_entries: Vec<(u64, WindowId)> = state
+        .windows
+        .values()
+        .filter(|w| w.minimized)
+        .filter(|w| match w.minimized_workspace.as_deref() {
+            Some(ws_id) if mon.workspaces.iter().any(|ws| ws.id == ws_id) => true,
+            Some(ws_id) if ws_belongs_to_any(ws_id) => false,
+            _ => match w.minimized_monitor.as_deref() {
+                Some(id) if id == mon_id => true,
+                Some(id) if mon_exists(id) => false,
+                _ => mon.info.primary,
+            },
+        })
+        .map(|w| (w.minimized_seq, w.id))
+        .collect();
+    minimized_entries.sort_by_key(|&(seq, id)| (seq, id));
+    let minimized_entries: Vec<WindowId> = minimized_entries.into_iter().map(|(_, id)| id).collect();
 
     let width = EXPANDED_WIDTH_LOGICAL * scale;
     let item_h = ITEM_HEIGHT_LOGICAL * scale;

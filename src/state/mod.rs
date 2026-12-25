@@ -14,7 +14,7 @@ pub use types::{
     DepartedMonitor, Effects, ManagedWindow, Monitor, MonitorInfo, NewWindow, State,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::config::{display_setup_key_from_names, Config, DYNAMIC_WORKSPACE_PREFIX};
 use crate::geometry::Rect;
@@ -58,6 +58,7 @@ impl State {
             departed: Vec::new(),
             active_saved_layouts,
             next_ordinary: 1,
+            next_minimized_seq: 1,
         };
         for index in 0..state.monitors.len() {
             let trailing = state.new_workspace_id();
@@ -186,6 +187,12 @@ impl State {
     /// Each monitor keeps one empty trailing workspace at the bottom; other ordinary
     /// workspaces disappear once empty and inactive.
     pub fn maintain_workspaces(&mut self) {
+        let has_minimized: HashSet<String> = self
+            .windows
+            .values()
+            .filter(|w| w.minimized)
+            .filter_map(|w| w.minimized_workspace.clone())
+            .collect();
         for mi in 0..self.monitors.len() {
             let active = self.monitors[mi].active.clone();
             let workspaces = &mut self.monitors[mi].workspaces;
@@ -195,7 +202,12 @@ impl State {
                     ws.kind = WorkspaceKind::Ordinary;
                 }
             }
-            workspaces.retain(|ws| !(ws.kind == WorkspaceKind::Ordinary && ws.is_empty() && ws.id != active));
+            workspaces.retain(|ws| {
+                !(ws.kind == WorkspaceKind::Ordinary
+                    && ws.is_empty()
+                    && ws.id != active
+                    && !has_minimized.contains(&ws.id))
+            });
             let needs_trailing = workspaces.last().is_none_or(|ws| !(ws.kind == WorkspaceKind::Trailing && ws.is_empty()));
             if needs_trailing {
                 // An empty ordinary workspace at the bottom becomes the trailing one.

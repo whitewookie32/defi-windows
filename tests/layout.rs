@@ -720,3 +720,89 @@ fn two_automatic_columns_fill_the_strip_even_when_default_width_sum_is_below_one
     assert!((frame(&ws, &space, 1).width - 650.0).abs() < 1e-9);
     assert!((frame(&ws, &space, 2).width - 350.0).abs() < 1e-9);
 }
+
+#[test]
+fn display_fill_applies_to_single_stack_and_disabled_auto_fill_only_bypasses_lone_window() {
+    let base = LayoutSettings {
+        display_fill_percent: 60.0,
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        ..Default::default()
+    };
+    let on = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: LayoutSettings { fill_single_window: true, ..base.clone() } };
+    let off = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: LayoutSettings { fill_single_window: false, ..base } };
+
+    // Lone single window with fill_single_window = true bypasses Display Fill.
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &on);
+    let lone = frame(&ws, &on, 1);
+    assert!((lone.x - 0.0).abs() < 1e-9 && (lone.width - 1000.0).abs() < 1e-9, "{lone:?}");
+
+    // With fill_single_window = false, even one single window uses the centered 60% strip (width 600, x 200).
+    let single_off = frame(&ws, &off, 1);
+    assert!((single_off.x - 200.0).abs() < 1e-9, "{single_off:?}");
+    assert!((single_off.width - 480.0).abs() < 1e-9, "{single_off:?}");
+
+    // A single column with a vertical stack applies Display Fill even when fill_single_window = true.
+    ws.insert_column(Column::automatic(2, 0.8), true, &on);
+    ws.join_focused_window(Direction::Left, &on).unwrap();
+    assert_eq!(ws.columns.len(), 1);
+    assert_eq!(ws.columns[0].windows.len(), 2);
+    let stacked = frame(&ws, &on, 1);
+    assert!((stacked.x - 200.0).abs() < 1e-9, "{stacked:?}");
+    assert!((stacked.width - 480.0).abs() < 1e-9, "{stacked:?}");
+}
+
+#[test]
+fn parking_and_pointer_focus_respect_centered_display_fill_strip() {
+    let config = Config::parse(
+        "[layout]\nfill_percent = 60\nfill_single_window = false\ndefault_column_width = 0.8\ngaps = 0\n[input]\nfocus_follows_mouse_max_scroll_amount = 0.0\n",
+    )
+    .unwrap();
+    let mut state = State::new(config, vec![monitor("main", 0.0, 0.0, true)]);
+    for id in 1..=4 {
+        state.window_opened(window_on(id, 0.0));
+    }
+    // Focused column is 4, so column 1 sits outside the centered 60% strip.
+    assert!(placement(&state, 1).parked);
+    assert!(!state.pointer_focus_allowed(1));
+    assert!(!placement(&state, 4).parked);
+
+    // Move focus to column 1: column 4 is now parked outside the centered strip.
+    state.execute(&defi::commands::Command::FocusColumn(Direction::First));
+    assert!(!placement(&state, 1).parked);
+    assert!(placement(&state, 4).parked);
+    assert!(!state.pointer_focus_allowed(4));
+}
+
+#[test]
+fn moving_a_lone_pixel_column_scales_using_its_actual_strip_width() {
+    let config = Config::parse("[layout]\nfill_percent = 50\nfill_single_window = false\ngaps = 0\n").unwrap();
+    let left = MonitorInfo {
+        id: "left".into(),
+        name: "left".into(),
+        frame: Rect::new(0.0, 0.0, 1000.0, 800.0),
+        work_area: Rect::new(0.0, 0.0, 1000.0, 800.0),
+        scale: 1.0,
+        primary: true,
+    };
+    let right = MonitorInfo {
+        id: "right".into(),
+        name: "right".into(),
+        frame: Rect::new(1000.0, 0.0, 2000.0, 800.0),
+        work_area: Rect::new(1000.0, 0.0, 2000.0, 800.0),
+        scale: 1.0,
+        primary: false,
+    };
+    let mut state = State::new(config, vec![left, right]);
+    state.window_opened(window_on(1, 0.0));
+    let f = placement(&state, 1).frame;
+    state.window_resized(1, Rect::new(f.x, f.y, 300.0, f.height));
+    state.execute(&defi::commands::Command::MoveColumnToMonitor(Direction::Right));
+    // Source strip: 500 px -> Target strip: 1000 px -> 300 px scales to 600 px.
+    assert_eq!(state.active_workspace(1).columns[0].width, ColumnWidth::Pixels(600.0));
+}

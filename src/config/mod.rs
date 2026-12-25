@@ -19,7 +19,11 @@ pub use schema::{
     SavedLayoutConfig, WorkspacesConfig, DEFAULT_MOD, DYNAMIC_WORKSPACE_PREFIX,
 };
 
-pub(super) fn normalize_display_name(name: &str) -> String {
+pub const FILL_PERCENT_RANGE: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+pub const TWO_WINDOW_SPLIT_RANGE: std::ops::RangeInclusive<f64> = 0.25..=0.75;
+pub const THREE_WINDOW_CENTER_RANGE: std::ops::RangeInclusive<f64> = 0.40..=0.70;
+
+pub fn normalize_display_name(name: &str) -> String {
     let trimmed = name.trim();
     trimmed.strip_prefix(r"\\.\").unwrap_or(trimmed).to_ascii_uppercase()
 }
@@ -151,26 +155,14 @@ impl Config {
         if target_setup.is_empty() {
             return None;
         }
-        let target_count = target_setup.split('+').count();
         let matches_name = |layout: &&SavedLayoutConfig, name: &str| {
             layout.name.trim().eq_ignore_ascii_case(name.trim())
         };
         let is_exact = |layout: &&SavedLayoutConfig| normalize_setup_key(&layout.setup) == target_setup;
-        let is_same_count = |layout: &&SavedLayoutConfig| {
-            let key = normalize_setup_key(&layout.setup);
-            !key.is_empty() && key.split('+').count() == target_count
-        };
         if let Some(name) = active_name {
-            return self
-                .saved_layouts
-                .iter()
-                .find(|l| is_exact(l) && matches_name(l, name))
-                .or_else(|| self.saved_layouts.iter().find(|l| is_same_count(l) && matches_name(l, name)));
+            return self.saved_layouts.iter().find(|l| is_exact(l) && matches_name(l, name));
         }
-        self.saved_layouts
-            .iter()
-            .find(|l| l.active && is_exact(l))
-            .or_else(|| self.saved_layouts.iter().find(|l| l.active && is_same_count(l)))
+        self.saved_layouts.iter().find(|l| l.active && is_exact(l))
     }
 
     pub(crate) fn resolve_display_layout(
@@ -199,7 +191,7 @@ impl Config {
     }
 
     /// Resolves `(fill_percent, two_window_split, three_window_center)` from:
-    /// active **Saved Layout** for `setup` (exact match, else fallback by monitor count)
+    /// active **Saved Layout** for `setup` (exact match)
     /// -> `[displays.<name>]` (case-insensitive) -> `[layout]` defaults.
     pub fn effective_display_layout(&self, setup: &str, display_name: &str) -> (f64, f64, f64) {
         self.resolve_display_layout(setup, None, display_name)

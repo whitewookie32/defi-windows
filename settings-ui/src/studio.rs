@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use defi::config::{
-    Config, DisplayLayoutConfig, SavedLayoutConfig, display_setup_key_from_names, store,
+    display_setup_key_from_names, normalize_display_name, store, Config, DisplayLayoutConfig,
+    SavedLayoutConfig, FILL_PERCENT_RANGE, THREE_WINDOW_CENTER_RANGE, TWO_WINDOW_SPLIT_RANGE,
 };
 use defi::geometry::Rect;
 use defi::layout::{Column, Space, Workspace, WorkspaceKind};
@@ -16,27 +17,22 @@ use rune_theme_opencode::icons as oc;
 
 use crate::{App, Status};
 
-pub const FILL_MIN: f64 = 40.0;
-pub const FILL_MAX: f64 = 100.0;
+pub const FILL_MIN: f64 = *FILL_PERCENT_RANGE.start();
+pub const FILL_MAX: f64 = *FILL_PERCENT_RANGE.end();
 pub const FILL_STEP: f64 = 5.0;
 
-pub const SPLIT2_MIN: f64 = 0.25;
-pub const SPLIT2_MAX: f64 = 0.75;
+pub const SPLIT2_MIN: f64 = *TWO_WINDOW_SPLIT_RANGE.start();
+pub const SPLIT2_MAX: f64 = *TWO_WINDOW_SPLIT_RANGE.end();
 pub const SPLIT2_STEP: f64 = 0.05;
 pub const SPLIT2_DEFAULT: f64 = 0.50;
 
-pub const SPLIT3_MIN: f64 = 0.40;
-pub const SPLIT3_MAX: f64 = 0.70;
+pub const SPLIT3_MIN: f64 = *THREE_WINDOW_CENTER_RANGE.start();
+pub const SPLIT3_MAX: f64 = *THREE_WINDOW_CENTER_RANGE.end();
 pub const SPLIT3_STEP: f64 = 0.05;
 pub const SPLIT3_DEFAULT: f64 = 0.60;
 
 const TITLE: TextStyle = TextStyle::new(15.0, 640.0).lh(22.0);
 const PREVIEW_H: f32 = 72.0;
-
-fn normalize_display_name(name: &str) -> String {
-    let trimmed = name.trim();
-    trimmed.strip_prefix(r"\\.\").unwrap_or(trimmed).to_ascii_uppercase()
-}
 
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
@@ -130,15 +126,14 @@ pub fn compute_preview(
         viewport: Rect::new(work.x, work.y + top, work.width.max(1.0), (work.height - top - bottom).max(1.0)),
         settings: settings.scaled(monitor.scale),
     };
-    let strip = space.strip();
-    let total_w = work.width.max(1.0);
-    let strip_left_frac = ((strip.x - work.x) / total_w).clamp(0.0, 1.0);
-    let strip_width_frac = (strip.width / total_w).clamp(0.0, 1.0 - strip_left_frac);
-
     let mut ws = Workspace::new("preview", WorkspaceKind::Named);
     for id in 1..=column_count as u64 {
         ws.insert_at_startup(Column::automatic(id, settings.default_column_width), id == 1, &space);
     }
+    let strip = ws.strip(&space);
+    let total_w = work.width.max(1.0);
+    let strip_left_frac = ((strip.x - work.x) / total_w).clamp(0.0, 1.0);
+    let strip_width_frac = (strip.width / total_w).clamp(0.0, 1.0 - strip_left_frac);
     let frames = ws.frames_at(&space, 0.0);
     let strip_w = strip.width.max(1.0);
     let tiles = frames
@@ -312,7 +307,12 @@ impl StudioState {
             return true;
         }
         let (fill, _, _) = self.selected_effective();
-        self.fill_edit.text.trim() != format_fill(fill)
+        match self.fill_edit.text.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && FILL_PERCENT_RANGE.contains(&value) => {
+                (value - fill).abs() >= 1e-6
+            }
+            _ => true,
+        }
     }
 
     fn sync_inputs_from_selection(&mut self, sync_name: bool) {
@@ -388,8 +388,8 @@ impl StudioState {
         let value = trimmed
             .parse::<f64>()
             .ok()
-            .filter(|v| v.is_finite() && (FILL_MIN..=FILL_MAX).contains(v))
-            .ok_or_else(|| "Display Fill (%): must be a number between 40 and 100.".to_string())?;
+            .filter(|v| v.is_finite() && FILL_PERCENT_RANGE.contains(v))
+            .ok_or_else(|| "Display Fill (%): must be a number between 1 and 100.".to_string())?;
         let rounded = (value * 10.0).round() / 10.0;
         let (current, _, _) = self.selected_effective();
         if (rounded - current).abs() >= 1e-6 {
@@ -434,20 +434,27 @@ impl StudioState {
             .collect()
     }
 
-    /// Persists drafted display adjustments to the active **Saved Layout** for the current
-    /// **Display Setup** when one exists, otherwise to `[displays.<name>]`.
-    pub fn persist_drafts(&mut self, path: &Path) -> Result<(Config, String), String> {
+    /// Validates `fill_edit` and builds a patch for drafted display adjustments,
+    /// targeting the active **Saved Layout** when one exists or `[displays.<name>]` otherwise.
+    pub fn build_draft_patch(&mut self) -> Result<Option<store::StudioPatch>, String> {
         self.parse_fill_edit()?;
-        let setup = self.setup_key();
         if self.drafts.is_empty() {
-            return store::load_with_source(path);
+            return Ok(None);
         }
+        let setup = self.setup_key();
         if let Some(active) = self.active_saved_layout().cloned() {
-            let mut displays = active.displays.clone();
+            let mut displays: BTreeMap<String, DisplayLayoutConfig> = BTreeMap::new();
+            for (k, cfg) in &active.displays {
+                let norm = normalize_display_name(k);
+                if !norm.is_empty() {
+                    displays.insert(norm, cfg.clone());
+                }
+            }
             for (name, draft) in &self.drafts {
-                let base = displays.get(name).cloned().unwrap_or_default();
+                let norm = normalize_display_name(name);
+                let base = displays.get(&norm).cloned().unwrap_or_default();
                 displays.insert(
-                    name.clone(),
+                    norm,
                     DisplayLayoutConfig {
                         fill_percent: draft.fill_percent.or(base.fill_percent),
                         two_window_split: draft.two_window_split.or(base.two_window_split),
@@ -461,14 +468,16 @@ impl StudioState {
                 active: true,
                 displays,
             };
-            store::upsert_saved_layout(path, &setup, &updated)?;
+            Ok(Some(store::StudioPatch::ActiveSavedLayout { setup, layout: updated }))
         } else {
+            let mut entries = Vec::with_capacity(self.drafts.len());
             for (name, draft) in &self.drafts {
+                let norm = normalize_display_name(name);
                 let base = self
                     .config
                     .displays
                     .iter()
-                    .find(|(k, _)| normalize_display_name(k) == *name)
+                    .find(|(k, _)| normalize_display_name(k) == norm)
                     .map(|(_, cfg)| cfg.clone())
                     .unwrap_or_default();
                 let merged = DisplayLayoutConfig {
@@ -476,10 +485,20 @@ impl StudioState {
                     two_window_split: draft.two_window_split.or(base.two_window_split),
                     three_window_center: draft.three_window_center.or(base.three_window_center),
                 };
-                store::update_display_layout(path, name, &merged)?;
+                entries.push((norm, merged));
             }
+            Ok(Some(store::StudioPatch::Displays(entries)))
         }
-        let (config, source) = store::load_with_source(path)?;
+    }
+
+    /// Persists drafted display adjustments to the active **Saved Layout** for the current
+    /// **Display Setup** when one exists, otherwise to `[displays.<name>]`.
+    #[cfg(test)]
+    pub fn persist_drafts(&mut self, path: &Path) -> Result<(Config, String), String> {
+        let Some(patch) = self.build_draft_patch()? else {
+            return store::load_with_source(path);
+        };
+        let (config, source) = store::save_settings_and_studio(path, None, Some(&patch))?;
         self.sync_config(config.clone());
         Ok((config, source))
     }
@@ -534,20 +553,27 @@ pub fn view(s: &App, k: &Kit, hair: f32) -> El {
         .map(|l| (l.name.clone(), l.active))
         .collect();
 
-    let mut header_row = row().key("header").w_full().gap(12.0).center_y().child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(2.0)
-            .child(text("Layout Studio").key("title").font(TITLE).color(k.c.text_base))
-            .child(
-                text("Preview displays, tune Display Fill and splits, and manage Saved Layouts.")
-                    .key("desc")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .wrap(),
-            ),
-    );
+    let mut header_col = col()
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(text("Layout Studio").key("title").font(TITLE).color(k.c.text_base))
+        .child(
+            text("Preview displays, tune Display Fill and splits, and manage Saved Layouts.")
+                .key("desc")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    if !studio.config.layout.fill_single_window {
+        header_col = header_col.child(
+            text("Auto-splits are currently disabled in Layout settings.")
+                .key("studio-autosplit-disabled")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    let mut header_row = row().key("header").w_full().gap(12.0).center_y().child(header_col);
     if studio.simulated {
         let label = if studio.docked { "Docked · 2" } else { "Laptop only · 1" };
         header_row = header_row.child(
@@ -1043,7 +1069,7 @@ mod tests {
             studio.adjust_split3(-SPLIT3_STEP);
         }
         assert_eq!(studio.selected_effective(), (FILL_MIN, SPLIT2_MIN, SPLIT3_MIN));
-        assert_eq!(studio.fill_edit.text, "40");
+        assert_eq!(studio.fill_edit.text, "1");
 
         for _ in 0..20 {
             studio.adjust_fill(FILL_STEP);
@@ -1125,11 +1151,51 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
 
         studio.layout_name = TextEdit::new("Bad Fill");
-        studio.fill_edit = TextEdit::new("20");
+        studio.fill_edit = TextEdit::new("0");
         assert!(studio.dirty());
         assert!(studio.save_named_layout(&path).is_err());
         assert!(studio.persist_drafts(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    }
+
+    #[test]
+    fn numeric_fill_equivalent_does_not_mark_dirty() {
+        let config = Config::parse("[layout]\nfill_percent = 80\n").unwrap();
+        let mut studio = StudioState::new(config, Vec::new());
+        assert!(!studio.dirty());
+        studio.fill_edit = TextEdit::new("80.0");
+        assert!(!studio.dirty());
+        studio.fill_edit = TextEdit::new("80.5");
+        assert!(studio.dirty());
+    }
+
+    #[test]
+    fn editing_active_saved_layout_merges_non_canonical_display_keys() {
+        let dir = TempDir::new("non-canonical");
+        let path = dir.path("config.toml");
+        let initial = r#"[[saved_layouts]]
+name = "Daily"
+setup = "DISPLAY1+DISPLAY2"
+active = true
+
+[saved_layouts.displays.display1]
+fill_percent = 80
+two_window_split = 0.6
+
+[saved_layouts.displays.'\\.\DISPLAY2']
+fill_percent = 90
+"#;
+        std::fs::write(&path, initial).unwrap();
+        let (cfg, _) = store::load_with_source(&path).unwrap();
+        let mut studio = StudioState::new(cfg, Vec::new());
+
+        studio.select_display(0);
+        studio.adjust_fill(-10.0); // 70%
+        studio.select_display(1);
+        studio.adjust_fill(-15.0); // 75%
+        let (updated, _) = studio.persist_drafts(&path).unwrap();
+        assert_eq!(updated.effective_display_layout("DISPLAY1+DISPLAY2", "DISPLAY1"), (70.0, 0.6, 0.6));
+        assert_eq!(updated.effective_display_layout("DISPLAY1+DISPLAY2", "DISPLAY2"), (75.0, 0.5, 0.6));
     }
 
     #[test]

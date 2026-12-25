@@ -13,12 +13,12 @@ pub fn full_strip_viewport(viewport: Rect, settings: &LayoutSettings) -> Rect {
     Rect::new(viewport.x + left, viewport.y, (viewport.width - left - right).max(1.0), viewport.height)
 }
 
-fn centered_strip(viewport: Rect, settings: &LayoutSettings, column_count: usize) -> Rect {
+fn centered_strip(viewport: Rect, settings: &LayoutSettings, column_count: usize, bypass_fill: bool) -> Rect {
     let full = full_strip_viewport(viewport, settings);
-    if column_count < 2 || settings.display_fill_percent >= 100.0 {
+    if bypass_fill || column_count == 0 || settings.display_fill_percent >= 100.0 {
         return full;
     }
-    let min_usable = full.width.min(MINIMUM_LEARNED_WIDTH * column_count.min(3) as f64);
+    let min_usable = full.width.min(MINIMUM_LEARNED_WIDTH * column_count.clamp(1, 3) as f64);
     let width = (full.width * settings.display_fill_percent / 100.0).max(min_usable).min(full.width);
     Rect::new(full.x + (full.width - width) / 2.0, full.y, width, full.height)
 }
@@ -27,13 +27,18 @@ fn centered_strip(viewport: Rect, settings: &LayoutSettings, column_count: usize
 /// inner gap on both sides, so the strip reaches past the outer gaps by that much and
 /// fractions summing to one fill the screen exactly.
 pub fn strip_viewport(viewport: Rect, settings: &LayoutSettings) -> Rect {
-    centered_strip(viewport, settings, 2)
+    centered_strip(viewport, settings, 2, false)
 }
 
-/// The active strip for `columns`: lone windows and single-column workspaces use the full
-/// strip, while two or more columns share the centered **Display Fill** strip.
+/// The active strip for `columns`: bypassed only when empty or when a lone window fills
+/// the strip (`fill_single_window = true`); otherwise **Display Fill** applies.
 pub fn strip_for_columns(columns: &[Column], space: &Space) -> Rect {
-    centered_strip(space.viewport, &space.settings, columns.len())
+    centered_strip(
+        space.viewport,
+        &space.settings,
+        columns.len(),
+        fills_strip(columns, &space.settings),
+    )
 }
 
 /// Both inner gaps of a column.
