@@ -465,3 +465,23 @@ fill_percent = 90
     let cleared = store::update_display_layout(&path, "DISPLAY1", &DisplayLayoutConfig::default()).unwrap();
     assert!(!cleared.displays.contains_key("DISPLAY1"));
 }
+
+#[test]
+fn rail_settings_round_trip_and_validate_edge() {
+    let config = Config::default();
+    let json = describe(&config, "");
+    let fields = json["fields"].as_array().unwrap();
+    let enabled = fields.iter().find(|f| f["id"] == "rail.enabled").unwrap();
+    assert_eq!(enabled["kind"], "toggle");
+    assert_eq!(enabled["value"], "true");
+    let edge = fields.iter().find(|f| f["id"] == "rail.edge").unwrap();
+    assert_eq!(edge["kind"], "choice");
+    assert_eq!(edge["options"], serde_json::json!(["left", "right"]));
+    assert_eq!(edge["value"], "left");
+
+    let updated = set(&config, "", &assign(&[("rail.enabled", "off"), ("rail.edge", "right")])).unwrap();
+    let parsed = Config::parse(&updated).unwrap();
+    assert!(!parsed.rail.enabled);
+    assert_eq!(parsed.rail.edge, "right");
+    assert!(set(&config, "", &assign(&[("rail.edge", "top")])).is_err());
+}

@@ -412,3 +412,23 @@ fill_percent = 50
     // Single-monitor setup has no active saved layout ("Other" is inactive), so it uses [displays] -> [layout].
     assert_eq!(config.effective_display_layout("DISPLAY1", "DISPLAY1"), (85.0, 0.60, 0.58));
 }
+
+#[test]
+fn rail_config_defaults_and_validates_edge() {
+    let defaults = Config::default();
+    assert!(defaults.rail.enabled);
+    assert_eq!(defaults.rail.edge, "left");
+
+    let right = Config::parse("[rail]\nenabled = false\nedge = \"right\"\n").unwrap();
+    assert!(!right.rail.enabled);
+    assert_eq!(right.rail.edge, "right");
+
+    let left = Config::parse("[rail]\nedge = \"left\"\n").unwrap();
+    assert!(left.rail.enabled);
+    assert_eq!(left.rail.edge, "left");
+
+    for bad in ["top", "bottom", "LEFT", ""] {
+        let err = Config::parse(&format!("[rail]\nedge = \"{bad}\"\n")).unwrap_err();
+        assert_eq!(err, "invalid value: rail.edge", "edge={bad:?}");
+    }
+}

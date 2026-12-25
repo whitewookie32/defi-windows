@@ -14,6 +14,7 @@ pub mod keys;
 pub mod layout;
 pub mod logging;
 pub mod preview;
+pub mod rail;
 pub mod selftest;
 pub mod settings;
 pub mod state;
