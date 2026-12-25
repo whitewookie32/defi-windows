@@ -700,7 +700,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "defi-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "defi-win",
  "rune",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "defi-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "png 0.18.1",
  "regex",

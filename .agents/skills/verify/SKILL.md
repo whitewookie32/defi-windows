@@ -39,7 +39,7 @@ Run this read-only check before driving features or whenever anything looks off:
 ./target/debug/defi-settings --config "$VERIFY_TMP/config.toml" --get >/dev/null
 ```
 
-Expected: exit code `0`, `defi 0.1.0`, `valid (...)` printed by `--check-config`, and JSON settings schema returned by `defi-settings --get`.
+Expected: exit code `0`, `defi 0.2.0`, `valid (...)` printed by `--check-config`, and JSON settings schema returned by `defi-settings --get`.
 
 ## Drive
 

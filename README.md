@@ -12,7 +12,7 @@ showing, as in the original. Columns can hold a vertical stack of windows.
 
 ## Install
 
-Download **Defi-Windows-0.1.0-x64-Setup.exe** from the [latest release](https://github.com/whitewookie32/defi-windows/releases/latest). See [installer details](installer/README.md) for installation behavior, verification limits and rebuilding instructions. A portable ZIP is also available.
+Download **Defi-Windows-0.2.0-x64-Setup.exe** from the [latest release](https://github.com/whitewookie32/defi-windows/releases/latest). See [installer details](installer/README.md) for installation behavior, verification limits and rebuilding instructions. A portable ZIP is also available.
 
 ## Build
 

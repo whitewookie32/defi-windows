@@ -1,6 +1,6 @@
 [package]
 name = "defi-settings"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Defi's settings window, drawn with Rune, and a JSON command line for scripts and agents"
 license = "MIT"
