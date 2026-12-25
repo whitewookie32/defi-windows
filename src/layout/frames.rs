@@ -5,14 +5,35 @@ use super::types::{
     Column, ColumnWidth, LayoutSettings, Space, WindowId, Workspace, MINIMUM_LEARNED_WIDTH,
 };
 
-/// The strip the columns tile, in which scroll offsets count. Every column holds the
-/// inner gap on both sides, so the strip reaches past the outer gaps by that much and
-/// fractions summing to one fill the screen exactly.
-pub fn strip_viewport(viewport: Rect, settings: &LayoutSettings) -> Rect {
+/// The monitor's usable strip width before **Display Fill** is applied.
+pub fn full_strip_viewport(viewport: Rect, settings: &LayoutSettings) -> Rect {
     let inner = settings.inner_horizontal_gap.max(0.0);
     let left = settings.outer_left_gap.max(0.0) - inner;
     let right = settings.outer_right_gap.max(0.0) - inner;
     Rect::new(viewport.x + left, viewport.y, (viewport.width - left - right).max(1.0), viewport.height)
+}
+
+fn centered_strip(viewport: Rect, settings: &LayoutSettings, column_count: usize) -> Rect {
+    let full = full_strip_viewport(viewport, settings);
+    if column_count < 2 || settings.display_fill_percent >= 100.0 {
+        return full;
+    }
+    let min_usable = full.width.min(MINIMUM_LEARNED_WIDTH * column_count.min(3) as f64);
+    let width = (full.width * settings.display_fill_percent / 100.0).max(min_usable).min(full.width);
+    Rect::new(full.x + (full.width - width) / 2.0, full.y, width, full.height)
+}
+
+/// The strip the columns tile, in which scroll offsets count. Every column holds the
+/// inner gap on both sides, so the strip reaches past the outer gaps by that much and
+/// fractions summing to one fill the screen exactly.
+pub fn strip_viewport(viewport: Rect, settings: &LayoutSettings) -> Rect {
+    centered_strip(viewport, settings, 2)
+}
+
+/// The active strip for `columns`: lone windows and single-column workspaces use the full
+/// strip, while two or more columns share the centered **Display Fill** strip.
+pub fn strip_for_columns(columns: &[Column], space: &Space) -> Rect {
+    centered_strip(space.viewport, &space.settings, columns.len())
 }
 
 /// Both inner gaps of a column.
@@ -36,27 +57,64 @@ pub fn fills_strip(columns: &[Column], settings: &LayoutSettings) -> bool {
     settings.fill_single_window && columns.len() == 1 && columns[0].windows.len() == 1
 }
 
-fn shared_pixel_widths(columns: &[Column], space: &Space) -> Option<Vec<f64>> {
-    if !space.settings.fill_single_window || columns.len() != 2 {
-        return None;
+fn automatic_weights(count: usize, settings: &LayoutSettings) -> Option<[f64; 3]> {
+    match count {
+        2 => Some([settings.two_window_split, 1.0 - settings.two_window_split, 0.0]),
+        3 => {
+            let side = (1.0 - settings.three_window_center) / 2.0;
+            Some([side, settings.three_window_center, side])
+        }
+        _ => None,
     }
-    let strip_width = space.strip().width;
-    let stored = column_pixel_widths(columns, strip_width);
-    let automatic = columns.iter().filter(|column| column.automatic_width).count();
-    if automatic == 0 || stored.iter().sum::<f64>() <= strip_width {
-        return None;
-    }
-    let claimed: f64 = columns.iter().zip(&stored).filter(|(column, _)| !column.automatic_width).map(|(_, width)| width).sum();
-    let share = (strip_width - claimed) / automatic as f64;
-    if share < MINIMUM_LEARNED_WIDTH {
-        return None;
-    }
-    Some(columns.iter().zip(stored).map(|(column, width)| if column.automatic_width { share } else { width }).collect())
 }
 
-/// Column widths in pixels as laid out, with `fill_single_window` applied.
+fn shared_pixel_widths(columns: &[Column], space: &Space) -> Option<Vec<f64>> {
+    if !space.settings.fill_single_window {
+        return None;
+    }
+    let weights = automatic_weights(columns.len(), &space.settings)?;
+    let strip_width = strip_for_columns(columns, space).width;
+    let stored = column_pixel_widths(columns, strip_width);
+    let auto_weight: f64 = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.automatic_width)
+        .map(|(index, _)| weights[index])
+        .sum();
+    if auto_weight <= 0.0 {
+        return None;
+    }
+    let claimed: f64 = columns
+        .iter()
+        .zip(&stored)
+        .filter(|(column, _)| !column.automatic_width)
+        .map(|(_, width)| width)
+        .sum();
+    let leftover = strip_width - claimed;
+    let result: Vec<f64> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            if column.automatic_width {
+                leftover * weights[index] / auto_weight
+            } else {
+                stored[index]
+            }
+        })
+        .collect();
+    if columns
+        .iter()
+        .enumerate()
+        .any(|(index, column)| column.automatic_width && result[index] < MINIMUM_LEARNED_WIDTH)
+    {
+        return None;
+    }
+    Some(result)
+}
+
+/// Column widths in pixels as laid out, with `fill_single_window` and auto-splits applied.
 pub fn shown_pixel_widths(columns: &[Column], space: &Space) -> Vec<f64> {
-    let strip_width = space.strip().width;
+    let strip_width = strip_for_columns(columns, space).width;
     if fills_strip(columns, &space.settings) {
         return vec![strip_width];
     }
@@ -64,17 +122,18 @@ pub fn shown_pixel_widths(columns: &[Column], space: &Space) -> Vec<f64> {
 }
 
 pub fn claim_column_width(workspace: &mut Workspace, index: usize, space: &Space) {
+    let strip_width = strip_for_columns(&workspace.columns, space).width;
     let shared = shared_pixel_widths(&workspace.columns, space);
     let Some(column) = workspace.columns.get_mut(index) else { return };
     if let Some(widths) = shared.filter(|_| column.automatic_width) {
-        column.width = ColumnWidth::Fraction(widths[index] / space.strip().width);
+        column.width = ColumnWidth::Fraction(widths[index] / strip_width);
     }
     column.automatic_width = false;
 }
 
 /// Column widths in strip widths.
 pub fn column_strip_widths(columns: &[Column], space: &Space) -> Vec<f64> {
-    let strip_width = space.strip().width;
+    let strip_width = strip_for_columns(columns, space).width;
     shown_pixel_widths(columns, space).into_iter().map(|w| w / strip_width).collect()
 }
 
@@ -100,7 +159,7 @@ pub fn compute_layout(workspace: &Workspace, space: &Space) -> Vec<(WindowId, Re
 
 /// The tiled frames with the strip scrolled to `scroll_offset`, as an animation shows it.
 pub fn compute_layout_at(workspace: &Workspace, space: &Space, scroll_offset: f64) -> Vec<(WindowId, Rect)> {
-    let strip = space.strip();
+    let strip = strip_for_columns(&workspace.columns, space);
     let widths = shown_pixel_widths(&workspace.columns, space);
     let mut x = strip.x - scroll_offset * strip.width;
     let mut frames = Vec::new();

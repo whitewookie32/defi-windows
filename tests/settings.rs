@@ -326,3 +326,142 @@ fn store_ensure_starter_file_creates_minimal_pointer_without_overwriting() {
     store::ensure_starter_file(&starter).unwrap();
     assert_eq!(std::fs::read_to_string(&starter).unwrap(), custom);
 }
+
+#[test]
+fn layout_fill_and_split_fields_round_trip_through_settings() {
+    let json = describe(&Config::default(), "");
+    let fields = json["fields"].as_array().unwrap();
+    for (id, expected) in [
+        ("layout.fill_percent", "100"),
+        ("layout.two_window_split", "0.5"),
+        ("layout.three_window_center", "0.6"),
+    ] {
+        let field = fields.iter().find(|f| f["id"] == id).unwrap();
+        assert_eq!(field["value"], expected, "{id}");
+    }
+
+    let dir = TempDir::new("layout-fields");
+    let path = dir.path("config.toml");
+    let (cfg, text) = store::set_settings(
+        &path,
+        &assign(&[
+            ("layout.fill_percent", "80"),
+            ("layout.two_window_split", "0.6"),
+            ("layout.three_window_center", "0.55"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(cfg.layout.fill_percent, 80.0);
+    assert_eq!(cfg.layout.two_window_split, 0.6);
+    assert_eq!(cfg.layout.three_window_center, 0.55);
+    assert!(!text.contains("[animation]"));
+    assert!(store::set_settings(&path, &assign(&[("layout.fill_percent", "20")])).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn store_saved_layouts_and_display_layouts_preserve_comments_rules_and_other_setups() {
+    use std::collections::BTreeMap;
+    use defi::config::{DisplayLayoutConfig, SavedLayoutConfig};
+
+    let dir = TempDir::new("saved-layouts");
+    let path = dir.path("config.toml");
+    let initial = r#"# Keep this comment.
+[layout]
+gaps = 8
+
+[[rules]]
+app_id = "Code.exe"
+window = "force-tiled"
+
+[[saved_layouts]]
+name = "Laptop Default"
+setup = "DISPLAY1"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 90
+"#;
+    std::fs::write(&path, initial).unwrap();
+
+    // Invalid display update leaves disk untouched.
+    let bad_display = DisplayLayoutConfig { fill_percent: Some(25.0), ..Default::default() };
+    assert!(store::update_display_layout(&path, "DISPLAY1", &bad_display).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+
+    // Valid display update matches case-insensitively / strips \\.\ prefix.
+    let d1 = DisplayLayoutConfig { fill_percent: Some(85.0), two_window_split: Some(0.55), three_window_center: None };
+    let cfg = store::update_display_layout(&path, r"\\.\display1", &d1).unwrap();
+    assert_eq!(cfg.displays.get("DISPLAY1"), Some(&d1));
+
+    // Upsert a docked layout; laptop layout stays active and untouched.
+    let docked_daily = SavedLayoutConfig {
+        name: "Daily".into(),
+        setup: "DISPLAY2+DISPLAY1".into(),
+        active: false,
+        displays: BTreeMap::from([(
+            "DISPLAY2".into(),
+            DisplayLayoutConfig { fill_percent: Some(80.0), two_window_split: Some(0.6), three_window_center: Some(0.5) },
+        )]),
+    };
+    let cfg = store::upsert_saved_layout(&path, "DISPLAY2+DISPLAY1", &docked_daily).unwrap();
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Laptop Default" && l.active));
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Daily" && l.setup == "DISPLAY1+DISPLAY2" && l.active));
+
+    // Upsert a second docked layout: Daily becomes inactive, Focus becomes active, Laptop stays active.
+    let docked_focus = SavedLayoutConfig {
+        name: "Focus".into(),
+        setup: "DISPLAY1+DISPLAY2".into(),
+        active: false,
+        displays: BTreeMap::from([(
+            "DISPLAY2".into(),
+            DisplayLayoutConfig { fill_percent: Some(65.0), two_window_split: None, three_window_center: None },
+        )]),
+    };
+    let cfg = store::upsert_saved_layout(&path, "DISPLAY1+DISPLAY2", &docked_focus).unwrap();
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Laptop Default" && l.active));
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Daily" && !l.active));
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Focus" && l.active));
+
+    // Activate Daily again; Focus deactivates, Laptop stays active.
+    let cfg = store::activate_saved_layout(&path, "DISPLAY2+DISPLAY1", "daily").unwrap();
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Laptop Default" && l.active));
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Daily" && l.active));
+    assert!(cfg.saved_layouts.iter().any(|l| l.name == "Focus" && !l.active));
+
+    // Updating an existing saved layout updates it in place instead of duplicating it.
+    let daily_updated = SavedLayoutConfig {
+        name: "Daily".into(),
+        setup: "DISPLAY1+DISPLAY2".into(),
+        active: true,
+        displays: BTreeMap::from([(
+            "DISPLAY2".into(),
+            DisplayLayoutConfig { fill_percent: Some(75.0), two_window_split: Some(0.5), three_window_center: Some(0.6) },
+        )]),
+    };
+    let cfg = store::upsert_saved_layout(&path, "DISPLAY1+DISPLAY2", &daily_updated).unwrap();
+    assert_eq!(cfg.saved_layouts.len(), 3);
+    assert_eq!(cfg.effective_display_layout("DISPLAY1+DISPLAY2", "DISPLAY2"), (75.0, 0.5, 0.6));
+
+    // Unknown layout activation and invalid upsert reject without modifying disk.
+    let snapshot = std::fs::read_to_string(&path).unwrap();
+    assert!(snapshot.contains("# Keep this comment."));
+    assert!(snapshot.contains("force-tiled"));
+    assert_eq!(cfg.rules.len(), 1);
+    assert!(store::activate_saved_layout(&path, "DISPLAY1+DISPLAY2", "Missing").is_err());
+    let bad_layout = SavedLayoutConfig {
+        name: "Bad".into(),
+        setup: "DISPLAY1".into(),
+        active: true,
+        displays: BTreeMap::from([(
+            "DISPLAY1".into(),
+            DisplayLayoutConfig { fill_percent: Some(150.0), ..Default::default() },
+        )]),
+    };
+    assert!(store::upsert_saved_layout(&path, "DISPLAY1", &bad_layout).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), snapshot);
+
+    // Clearing all optional display fields removes the empty display entry.
+    let cleared = store::update_display_layout(&path, "DISPLAY1", &DisplayLayoutConfig::default()).unwrap();
+    assert!(!cleared.displays.contains_key("DISPLAY1"));
+}

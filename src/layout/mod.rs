@@ -57,7 +57,7 @@ impl Workspace {
             return;
         }
         frames::claim_column_width(self, self.focused_column, space);
-        let strip_width = space.strip().width;
+        let strip_width = frames::strip_for_columns(&self.columns, space).width;
         let Some(column) = self.columns.get_mut(self.focused_column) else { return };
         let mut presets = space.settings.preset_column_widths.clone();
         if let Some(extra) = extra_preset {
@@ -86,7 +86,7 @@ impl Workspace {
             return;
         }
         frames::claim_column_width(self, self.focused_column, space);
-        let (strip_width, gaps) = (space.strip().width, frames::horizontal_gaps(&space.settings));
+        let (strip_width, gaps) = (frames::strip_for_columns(&self.columns, space).width, frames::horizontal_gaps(&space.settings));
         if let Some(column) = self.columns.get_mut(self.focused_column) {
             columns::set_width(column, change, strip_width, gaps);
         }

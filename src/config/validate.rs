@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
 
 use regex::{Regex, RegexBuilder};
@@ -6,7 +6,8 @@ use regex::{Regex, RegexBuilder};
 use crate::commands::{parse_command, Command, WorkspaceTarget};
 use crate::keys::{default_keys, merging_key_bindings, normalized_accelerator};
 
-use super::schema::{Binding, Config, DYNAMIC_WORKSPACE_PREFIX};
+use super::schema::{Binding, Config, DisplayLayoutConfig, DYNAMIC_WORKSPACE_PREFIX};
+use super::{normalize_display_name, normalize_setup_key};
 
 /// `#AARRGGBB` or `0xAARRGGBB`.
 pub fn parse_border_color(value: &str) -> Option<u32> {
@@ -35,6 +36,7 @@ fn check_range<T: PartialOrd>(value: &T, range: RangeInclusive<T>, key: &str) ->
 impl Config {
     pub(super) fn validate(&mut self, key_overrides: &BTreeMap<String, String>) -> Result<(), String> {
         self.validate_scalars()?;
+        self.validate_display_layouts()?;
         self.validate_workspaces()?;
         self.bindings = self.validate_bindings(key_overrides)?;
         self.rule_expressions = self.validate_rules()?;
@@ -67,6 +69,9 @@ impl Config {
         if !["never", "always", "on-overflow"].contains(&layout.center_focused_column.as_str()) {
             return invalid("layout.center_focused_column");
         }
+        check_range(&layout.fill_percent, 40.0..=100.0, "layout.fill_percent")?;
+        check_range(&layout.two_window_split, 0.25..=0.75, "layout.two_window_split")?;
+        check_range(&layout.three_window_center, 0.40..=0.70, "layout.three_window_center")?;
         check_range(&layout.gaps, 0.0..=256.0, "layout.gaps")?;
         for (key, value) in [
             ("layout.outer_top_gap", layout.outer_top_gap),
@@ -99,6 +104,50 @@ impl Config {
         }
         if !["name", "icon", "icon_and_name"].contains(&self.menu_bar.workspace_style.as_str()) {
             return invalid("menu_bar.workspace_style");
+        }
+        Ok(())
+    }
+
+    fn validate_display_layouts(&self) -> Result<(), String> {
+        let mut seen_display_keys = HashSet::new();
+        for (name, cfg) in &self.displays {
+            let norm = normalize_display_name(name);
+            if norm.is_empty() {
+                return invalid("displays");
+            }
+            if !seen_display_keys.insert(norm) {
+                return Err(format!("duplicate display layout: {name}"));
+            }
+            validate_display_layout(&format!("displays.{name}"), cfg)?;
+        }
+        let mut seen_layouts = HashSet::new();
+        let mut active_setups = HashSet::new();
+        for layout in &self.saved_layouts {
+            let name = layout.name.trim();
+            if name.is_empty() {
+                return invalid("saved_layouts.name");
+            }
+            let setup = normalize_setup_key(&layout.setup);
+            if layout.setup.trim().is_empty() || setup.is_empty() {
+                return invalid("saved_layouts.setup");
+            }
+            if !seen_layouts.insert((setup.clone(), name.to_ascii_lowercase())) {
+                return Err(format!("duplicate saved layout: {name} for setup {setup}"));
+            }
+            if layout.active && !active_setups.insert(setup.clone()) {
+                return Err(format!("multiple active saved layouts for setup {setup}"));
+            }
+            let mut seen_saved_displays = HashSet::new();
+            for (display_name, cfg) in &layout.displays {
+                let norm = normalize_display_name(display_name);
+                if norm.is_empty() {
+                    return invalid(&format!("saved_layouts.{name}.displays"));
+                }
+                if !seen_saved_displays.insert(norm) {
+                    return Err(format!("duplicate display layout in saved layout {name}: {display_name}"));
+                }
+                validate_display_layout(&format!("saved_layouts.{name}.displays.{display_name}"), cfg)?;
+            }
         }
         Ok(())
     }
@@ -238,4 +287,17 @@ impl Config {
         }
         Ok(expressions)
     }
+}
+
+fn validate_display_layout(prefix: &str, cfg: &DisplayLayoutConfig) -> Result<(), String> {
+    if let Some(fill_percent) = cfg.fill_percent {
+        check_range(&fill_percent, 40.0..=100.0, &format!("{prefix}.fill_percent"))?;
+    }
+    if let Some(two_window_split) = cfg.two_window_split {
+        check_range(&two_window_split, 0.25..=0.75, &format!("{prefix}.two_window_split"))?;
+    }
+    if let Some(three_window_center) = cfg.three_window_center {
+        check_range(&three_window_center, 0.40..=0.70, &format!("{prefix}.three_window_center"))?;
+    }
+    Ok(())
 }

@@ -434,13 +434,27 @@ fn width_commands_start_from_the_split_width_and_keep_their_result() {
 }
 
 #[test]
-fn three_windows_scroll_at_their_own_widths() {
+fn three_automatic_windows_fill_20_60_20() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let c = desktop.open("c.exe", "C");
+    let strip = desktop.state.space(0).strip().width;
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.20 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(c).unwrap().width - (strip * 0.20 - 8.0)).abs() < 1e-6);
+}
+
+#[test]
+fn four_windows_scroll_at_their_own_widths() {
     let mut desktop = Desktop::new(Config::default());
     desktop.open("a.exe", "A");
     desktop.open("b.exe", "B");
-    let c = desktop.open("c.exe", "C");
+    desktop.open("c.exe", "C");
+    let d = desktop.open("d.exe", "D");
     let strip = desktop.state.space(0).strip().width;
-    assert!((desktop.frame_of(c).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(d).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+    assert!(desktop.state.active_workspace(0).scroll_offset > 2.0);
 }
 
 #[test]
@@ -548,4 +562,89 @@ fn choosing_a_window_from_the_list_brings_its_desktop_forward() {
     assert_eq!(effects.focus, Some(a));
     assert_eq!(desktop.state.monitors[0].active_index(), 0);
     assert!(desktop.state.locate(b).is_some());
+}
+
+#[test]
+fn display_setup_switches_saved_layouts_on_connect_disconnect_and_activate() {
+    let config = Config::parse(
+        r#"
+[[saved_layouts]]
+name = "Laptop Daily"
+setup = "DISPLAY1"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 90
+two_window_split = 0.50
+
+[[saved_layouts]]
+name = "Laptop Focus"
+setup = "DISPLAY1"
+active = false
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 65
+two_window_split = 0.60
+
+[[saved_layouts]]
+name = "Docked Daily"
+setup = "DISPLAY1+DISPLAY2"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 80
+two_window_split = 0.40
+
+[saved_layouts.displays.DISPLAY2]
+fill_percent = 70
+two_window_split = 0.55
+three_window_center = 0.50
+"#,
+    )
+    .unwrap();
+
+    let d1 = monitor(r"\\.\DISPLAY1", 0.0, true);
+    let d2 = monitor(r"\\.\DISPLAY2", 1920.0, false);
+    let mut state = State::new(config, vec![d1.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1");
+    assert_eq!(state.space(0).settings.display_fill_percent, 90.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.50);
+
+    // Unknown layout name or one belonging to another setup returns false and leaves state intact.
+    assert!(!state.activate_saved_layout("Docked Daily"));
+    assert_eq!(state.space(0).settings.display_fill_percent, 90.0);
+
+    // Switch active layout on laptop setup.
+    assert!(state.activate_saved_layout("laptop focus"));
+    assert_eq!(state.space(0).settings.display_fill_percent, 65.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.60);
+
+    // Connecting external monitor switches to the docked setup's active Saved Layout.
+    state.set_monitors(vec![d1.clone(), d2.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1+DISPLAY2");
+    assert_eq!(state.space(0).settings.display_fill_percent, 80.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.40);
+    assert_eq!(state.space(1).settings.display_fill_percent, 70.0);
+    assert_eq!(state.space(1).settings.three_window_center, 0.50);
+
+    // Verify rendered frames on monitor 1 reflect the docked Display Fill and split.
+    state.window_opened(window(1, "a.exe", 0.0));
+    state.window_opened(window(2, "b.exe", 0.0));
+    let full = 1920.0 - 8.0; // gaps = 8 -> outer 8 - inner 4 = 4 on each side
+    let strip = full * 0.80;
+    let first = state.plan().into_iter().find(|p| p.window == 1).unwrap().frame;
+    assert!((first.width - (strip * 0.40 - 8.0)).abs() < 1e-6, "{first:?}");
+
+    // Disconnecting the external monitor switches back to the laptop setup's last active layout
+    // ("Laptop Focus") without overwriting docked settings.
+    state.set_monitors(vec![d1.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1");
+    assert_eq!(state.space(0).settings.display_fill_percent, 65.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.60);
+
+    // Reconnecting restores the docked setup again.
+    state.set_monitors(vec![d1, d2]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1+DISPLAY2");
+    assert_eq!(state.space(0).settings.display_fill_percent, 80.0);
+    assert_eq!(state.space(1).settings.display_fill_percent, 70.0);
 }

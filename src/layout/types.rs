@@ -75,6 +75,12 @@ pub struct LayoutSettings {
     /// A workspace's only tiled window fills the strip; its own width returns when a
     /// second window arrives.
     pub fill_single_window: bool,
+    /// Percentage of the monitor's usable width allocated to two or more columns.
+    pub display_fill_percent: f64,
+    /// Share of the centered strip given to the first of two automatic columns.
+    pub two_window_split: f64,
+    /// Share of the centered strip given to the center of three automatic columns.
+    pub three_window_center: f64,
     pub inner_horizontal_gap: f64,
     pub inner_vertical_gap: f64,
     pub outer_top_gap: f64,
@@ -92,6 +98,9 @@ impl Default for LayoutSettings {
             center_focused_column: CenterFocusedColumn::Never,
             always_center_single_column: false,
             fill_single_window: true,
+            display_fill_percent: 100.0,
+            two_window_split: 0.50,
+            three_window_center: 0.60,
             inner_horizontal_gap: 4.0,
             inner_vertical_gap: 4.0,
             outer_top_gap: 8.0,

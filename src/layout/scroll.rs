@@ -1,4 +1,4 @@
-use super::frames::column_strip_widths;
+use super::frames::{column_strip_widths, strip_for_columns};
 use super::types::{
     CenterFocusedColumn, Column, ColumnWidth, FocusLayer, ScrollFocus, Space, WindowId, Workspace,
 };
@@ -148,7 +148,7 @@ pub fn focused_column_available_width(workspace: &Workspace, space: &Space) -> O
         return None;
     }
     let widths = column_strip_widths(&workspace.columns, space);
-    let point = 1.0 / space.strip().width;
+    let point = 1.0 / strip_for_columns(&workspace.columns, space).width;
     let lefts: Vec<f64> = (0..widths.len()).map(|i| widths.iter().take(i).sum()).collect();
     let start = workspace.scroll_offset;
     let visible: Vec<usize> = (0..widths.len())
