@@ -1,6 +1,6 @@
 use regex::Regex;
 
-use crate::classify::{executable_name, same_executable_name};
+use crate::classify::same_executable_name;
 
 use super::schema::{Config, Rule, RuleDecision};
 
@@ -45,8 +45,7 @@ impl Config {
     /// Whether `app_id` is configured as a default floating app. App IDs are executable
     /// names on Windows; compare case-insensitively and accept a full path from callers.
     pub fn is_floating_app(&self, app_id: &str) -> bool {
-        !executable_name(app_id).is_empty()
-            && self.floating_apps.iter().any(|name| same_executable_name(name, app_id))
+        self.floating_apps.iter().any(|name| same_executable_name(name, app_id))
     }
 }
 
@@ -84,16 +83,4 @@ fn rule_matches(rule: &Rule, expression: Option<&Regex>, app_id: &str, title: &s
         }
     }
     rule.app_id.is_some() || rule.title.is_some() || rule.title_regex.is_some() || rule.role.is_some()
-}
-
-/// `#AARRGGBB` or `0xAARRGGBB`.
-pub fn parse_border_color(value: &str) -> Option<u32> {
-    let digits = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-        .or_else(|| value.strip_prefix('#'))?;
-    if digits.len() != 8 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(digits, 16).ok()
 }

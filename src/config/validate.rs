@@ -6,8 +6,19 @@ use regex::{Regex, RegexBuilder};
 use crate::commands::{parse_command, Command, WorkspaceTarget};
 use crate::keys::{default_keys, merging_key_bindings, normalized_accelerator};
 
-use super::rules::parse_border_color;
 use super::schema::{Binding, Config, DYNAMIC_WORKSPACE_PREFIX};
+
+/// `#AARRGGBB` or `0xAARRGGBB`.
+pub fn parse_border_color(value: &str) -> Option<u32> {
+    let digits = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .or_else(|| value.strip_prefix('#'))?;
+    if digits.len() != 8 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
 
 fn invalid<T>(key: &str) -> Result<T, String> {
     Err(format!("invalid value: {key}"))

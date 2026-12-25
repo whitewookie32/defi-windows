@@ -10,13 +10,15 @@ fn space() -> Space {
 }
 
 fn gapless() -> Space {
-    let mut settings = LayoutSettings::default();
-    settings.inner_horizontal_gap = 0.0;
-    settings.inner_vertical_gap = 0.0;
-    settings.outer_top_gap = 0.0;
-    settings.outer_right_gap = 0.0;
-    settings.outer_bottom_gap = 0.0;
-    settings.outer_left_gap = 0.0;
+    let settings = LayoutSettings {
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        ..Default::default()
+    };
     Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings }
 }
 

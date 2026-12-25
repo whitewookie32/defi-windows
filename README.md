@@ -280,9 +280,9 @@ macOS and Linux too.
 
 | Path | What it holds |
 | --- | --- |
-| `src/layout.rs` | Columns, stacks, widths, frames and scroll targets (port of DefiCore) |
-| `src/state.rs` | Monitors, workspaces, window lifecycle and every command |
-| `src/config.rs`, `src/keys.rs`, `src/commands.rs` | Config file, shortcuts, command strings |
+| `src/layout/` | Columns, stacks, widths, frames and scroll targets (port of DefiCore) |
+| `src/state/` | Monitors, workspaces, window lifecycle and every command |
+| `src/config/`, `src/keys.rs`, `src/commands.rs` | Config file, shortcuts, command strings |
 | `src/classify.rs`, `src/parking.rs`, `src/anim.rs` | Which windows tile, where hidden ones wait, spring motion |
 | `src/settings.rs` | The settings window's options and how edits are written back |
 | `src/platform/` | Windows only: event hooks, hotkeys, window placement, tray, native settings window |

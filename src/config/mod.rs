@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::keys::{hotkey_parts, normalized_accelerator};
 use crate::layout::{CenterFocusedColumn, LayoutSettings};
 
-pub use rules::parse_border_color;
+pub use validate::parse_border_color;
 pub use schema::{
     AnimationConfig, Binding, BordersConfig, Config, DecorationsConfig, InputConfig, LayoutConfig, MenuBarConfig,
     OverviewConfig, Rule, RuleDecision, WorkspacesConfig, DEFAULT_MOD, DYNAMIC_WORKSPACE_PREFIX,

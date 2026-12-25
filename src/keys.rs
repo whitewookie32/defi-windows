@@ -98,7 +98,7 @@ pub fn normalized_accelerator(accelerator: &str, mod_value: &str) -> Option<Stri
         return None;
     }
     let key = canonical_key_name(parts.pop()?);
-    if virtual_key(&key).is_none() && !(key.chars().count() == 1 && !key.trim().is_empty()) {
+    if (key.chars().count() != 1 || key.trim().is_empty()) && virtual_key(&key).is_none() {
         return None;
     }
     let mut modifiers: Vec<String> = Vec::new();

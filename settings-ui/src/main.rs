@@ -87,7 +87,7 @@ impl App {
     }
 
     fn reset_to(&mut self, values: Vec<String>) {
-        self.edits = values.iter().map(|value| TextEdit::new(value)).collect();
+        self.edits = values.iter().map(TextEdit::new).collect();
         self.saved = values.clone();
         self.values = values;
     }
