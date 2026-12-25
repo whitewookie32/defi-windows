@@ -244,7 +244,12 @@ impl State {
     /// each top to bottom, then the floating windows.
     pub fn desktop_windows(&self, monitor: usize) -> Vec<WindowId> {
         let ws = self.active_workspace(monitor);
-        ws.columns.iter().flat_map(|c| c.windows.iter().copied()).chain(ws.floating.iter().copied()).collect()
+        ws.columns
+            .iter()
+            .flat_map(|c| c.windows.iter().copied())
+            .chain(ws.floating.iter().copied())
+            .filter(|id| !self.windows.get(id).is_some_and(|w| w.minimized))
+            .collect()
     }
 
     fn cycle_windows(&mut self, monitor: usize, direction: Direction) {
@@ -288,6 +293,20 @@ impl State {
             self.settle(&mut effects, true);
         }
         effects
+    }
+
+    /// A window clicked in the Window Rail: restores and focuses minimized windows,
+    /// otherwise activates and selects the window.
+    pub fn activate_from_rail(&mut self, window: WindowId) -> Effects {
+        if self.windows.get(&window).is_some_and(|w| w.minimized) {
+            let mut effects = self.window_restored(window);
+            if effects.relayout {
+                effects.restore = Some(window);
+            }
+            effects
+        } else {
+            self.choose_window(window)
+        }
     }
 
     fn resolve_target(&self, monitor: usize, target: &WorkspaceTarget) -> Option<(usize, usize)> {

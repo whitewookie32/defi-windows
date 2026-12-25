@@ -66,6 +66,10 @@ pub struct ManagedWindow {
     pub intrinsic_size: Option<(f64, f64)>,
     /// A rule's `initial_column_width` that `cycle-width` also steps through.
     pub extra_cycle_width: Option<f64>,
+    /// True while minimized via the OS; kept in state for Window Rail recovery.
+    pub minimized: bool,
+    /// Workspace id the window belonged to when minimized.
+    pub minimized_workspace: Option<String>,
 }
 
 /// A window the platform has seen appear.
@@ -90,6 +94,8 @@ pub struct Effects {
     pub relayout: bool,
     /// Give keyboard focus to this window.
     pub focus: Option<WindowId>,
+    /// Restore this OS-minimized window before focusing it.
+    pub restore: Option<WindowId>,
     /// Move the pointer to the focused window (`mouse_follows_focus`).
     pub warp_pointer: bool,
     pub cheatsheet: bool,

@@ -100,6 +100,9 @@ impl Config {
         if !["name", "icon", "icon_and_name"].contains(&self.menu_bar.workspace_style.as_str()) {
             return invalid("menu_bar.workspace_style");
         }
+        if !["left", "right"].contains(&self.rail.edge.as_str()) {
+            return invalid("rail.edge");
+        }
         Ok(())
     }
 

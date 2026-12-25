@@ -36,6 +36,9 @@ impl State {
             for ws in &monitor.workspaces {
                 let active = ws.id == monitor.active;
                 for (window, slot) in ws.frames(&space) {
+                    if self.windows.get(&window).is_some_and(|w| w.minimized) {
+                        continue;
+                    }
                     let frame = self.intrinsic_frame(window, slot);
                     let parked = !active || is_parked(&slot, &space.viewport);
                     let frame = match (parked, contain) {
@@ -47,7 +50,7 @@ impl State {
                     placements.push(Placement { window, frame, parked });
                 }
                 for &window in &ws.floating {
-                    let Some(frame) = self.windows.get(&window).and_then(|w| w.floating_frame) else { continue };
+                    let Some(frame) = self.windows.get(&window).filter(|w| !w.minimized).and_then(|w| w.floating_frame) else { continue };
                     let frame = match (active, contain) {
                         (true, _) => frame,
                         (false, true) => contained_parked_frame(frame, monitor.info.frame, monitor.info.work_area, &others),

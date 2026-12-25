@@ -318,3 +318,23 @@ fn the_wheel_modifier_follows_mod_and_rejects_nonsense() {
     assert!(Config::parse("[input]\ncycle_wheel_modifier = \"hyper\"").is_err());
     assert!(Config::default().layout.fill_single_window);
 }
+
+#[test]
+fn rail_config_defaults_and_validates_edge() {
+    let defaults = Config::default();
+    assert!(defaults.rail.enabled);
+    assert_eq!(defaults.rail.edge, "left");
+
+    let right = Config::parse("[rail]\nenabled = false\nedge = \"right\"\n").unwrap();
+    assert!(!right.rail.enabled);
+    assert_eq!(right.rail.edge, "right");
+
+    let left = Config::parse("[rail]\nedge = \"left\"\n").unwrap();
+    assert!(left.rail.enabled);
+    assert_eq!(left.rail.edge, "left");
+
+    for bad in ["top", "bottom", "LEFT", ""] {
+        let err = Config::parse(&format!("[rail]\nedge = \"{bad}\"\n")).unwrap_err();
+        assert_eq!(err, "invalid value: rail.edge", "edge={bad:?}");
+    }
+}

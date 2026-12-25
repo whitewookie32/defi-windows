@@ -15,7 +15,7 @@ use crate::layout::{CenterFocusedColumn, LayoutSettings};
 pub use validate::parse_border_color;
 pub use schema::{
     AnimationConfig, Binding, BordersConfig, Config, DecorationsConfig, InputConfig, LayoutConfig, MenuBarConfig,
-    OverviewConfig, Rule, RuleDecision, WorkspacesConfig, DEFAULT_MOD, DYNAMIC_WORKSPACE_PREFIX,
+    OverviewConfig, RailConfig, Rule, RuleDecision, WorkspacesConfig, DEFAULT_MOD, DYNAMIC_WORKSPACE_PREFIX,
 };
 
 use rules::default_floating_apps;
@@ -63,6 +63,7 @@ impl Config {
             overview: raw.overview,
             decorations: raw.decorations,
             menu_bar: raw.menu_bar,
+            rail: raw.rail,
             workspaces: raw.workspaces,
             rules: raw.rules,
             rule_expressions: Vec::new(),

@@ -167,6 +167,19 @@ impl Default for MenuBarConfig {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RailConfig {
+    pub enabled: bool,
+    pub edge: String,
+}
+
+impl Default for RailConfig {
+    fn default() -> Self {
+        Self { enabled: true, edge: "left".into() }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WorkspacesConfig {
@@ -230,6 +243,7 @@ pub(super) struct RawConfig {
     pub overview: OverviewConfig,
     pub decorations: DecorationsConfig,
     pub menu_bar: MenuBarConfig,
+    pub rail: RailConfig,
     pub workspaces: WorkspacesConfig,
     pub rules: Vec<Rule>,
 }
@@ -257,6 +271,7 @@ pub struct Config {
     pub overview: OverviewConfig,
     pub decorations: DecorationsConfig,
     pub menu_bar: MenuBarConfig,
+    pub rail: RailConfig,
     pub workspaces: WorkspacesConfig,
     pub rules: Vec<Rule>,
     pub(super) rule_expressions: Vec<Option<Regex>>,

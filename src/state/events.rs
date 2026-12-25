@@ -128,6 +128,8 @@ impl State {
                 floating_frame: floating.then_some(new.frame),
                 intrinsic_size: decision.intrinsic_size.then_some((new.frame.width, new.frame.height)),
                 extra_cycle_width: decision.initial_column_width.filter(|_| decision.include_initial_width_in_cycle),
+                minimized: false,
+                minimized_workspace: None,
             },
         );
         let ws = &mut self.monitors[mi].workspaces[wi];
@@ -191,6 +193,58 @@ impl State {
             self.previous_window = None;
         }
         self.settle(&mut effects, was_selected);
+        effects
+    }
+
+    /// OS minimized a managed window: retain it for the Window Rail instead of dropping it.
+    pub fn window_minimized(&mut self, window: WindowId) -> Effects {
+        let mut effects = Effects::default();
+        let Some((mi, wi)) = self.locate(window) else { return effects };
+        let ws_id = self.monitors[mi].workspaces[wi].id.clone();
+        let was_selected = mi == self.focused_monitor
+            && self.is_active(mi, wi)
+            && self.monitors[mi].workspaces[wi].selected_window() == Some(window);
+        if let Some(managed) = self.windows.get_mut(&window) {
+            managed.minimized = true;
+            managed.minimized_workspace = Some(ws_id);
+        }
+        if self.focused_window == Some(window) {
+            self.focused_window = None;
+        }
+        let next = if was_selected {
+            let ws = &self.monitors[mi].workspaces[wi];
+            let all: Vec<WindowId> = ws
+                .columns
+                .iter()
+                .flat_map(|c| c.windows.iter().copied())
+                .chain(ws.floating.iter().copied())
+                .collect();
+            let pos = all.iter().position(|&id| id == window).unwrap_or(0);
+            let visible = |id: &&WindowId| !self.windows.get(*id).is_some_and(|w| w.minimized);
+            all[pos + 1..].iter().find(visible).or_else(|| all[..pos].iter().rev().find(visible)).copied()
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            self.monitors[mi].workspaces[wi].select(next);
+            self.settle(&mut effects, true);
+        } else {
+            self.settle(&mut effects, false);
+        }
+        effects
+    }
+
+    /// OS restored a minimized managed window: show its workspace, select it, and focus it.
+    pub fn window_restored(&mut self, window: WindowId) -> Effects {
+        let mut effects = Effects::default();
+        let Some(managed) = self.windows.get_mut(&window) else { return effects };
+        managed.minimized = false;
+        managed.minimized_workspace = None;
+        if let Some((mi, wi)) = self.locate(window) {
+            self.activate(mi, wi);
+            self.monitors[mi].workspaces[wi].select(window);
+            self.settle(&mut effects, true);
+        }
         effects
     }
 

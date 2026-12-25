@@ -549,3 +549,192 @@ fn choosing_a_window_from_the_list_brings_its_desktop_forward() {
     assert_eq!(desktop.state.monitors[0].active_index(), 0);
     assert!(desktop.state.locate(b).is_some());
 }
+
+#[test]
+fn minimizing_retains_window_skips_plan_and_activate_from_rail_restores_it() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let f = desktop.open_as("f.exe", "F", Classification::Float);
+    let ws0 = desktop.state.monitors[0].workspaces[0].id.clone();
+
+    // Minimize focused floating window: focus moves to a visible window on the workspace.
+    let effects = desktop.state.window_minimized(f);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(b));
+    let mf = desktop.state.windows.get(&f).expect("minimized window stays in state");
+    assert!(mf.minimized);
+    assert_eq!(mf.minimized_workspace.as_deref(), Some(ws0.as_str()));
+    assert!(!desktop.state.plan().iter().any(|p| p.window == f));
+    assert!(!desktop.state.desktop_windows(0).contains(&f));
+
+    // Minimize focused tiled window b: focus advances to a.
+    let effects = desktop.state.window_minimized(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(a));
+    assert_eq!(desktop.state.focused_window, Some(a));
+    assert!(!desktop.state.plan().iter().any(|p| p.window == b));
+    assert_eq!(desktop.state.desktop_windows(0), vec![a]);
+
+    // Minimize last visible window a: focused_window clears and no minimized window receives focus.
+    let effects = desktop.state.window_minimized(a);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, None);
+    assert_eq!(desktop.state.focused_window, None);
+    assert!(desktop.state.plan().is_empty());
+    assert!(desktop.state.desktop_windows(0).is_empty());
+
+    // Switch to workspace 2 and open c, then click minimized b from the rail.
+    desktop.press("mod-u");
+    let c = desktop.open("c.exe", "C");
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+    let effects = desktop.state.activate_from_rail(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.restore, Some(b));
+    assert_eq!(effects.focus, Some(b));
+    assert_eq!(desktop.state.monitors[0].active_index(), 0);
+    let mb = desktop.state.windows.get(&b).unwrap();
+    assert!(!mb.minimized);
+    assert_eq!(mb.minimized_workspace, None);
+    assert!(desktop.state.plan().iter().any(|p| p.window == b));
+
+    // Clicking non-minimized c switches back without emitting restore.
+    let effects = desktop.state.activate_from_rail(c);
+    assert_eq!(effects.restore, None);
+    assert_eq!(effects.focus, Some(c));
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+
+    // Restoring directly clears minimized state and re-emits focus.
+    let effects = desktop.state.window_restored(f);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(f));
+    assert!(!desktop.state.windows.get(&f).unwrap().minimized);
+    assert!(desktop.state.plan().iter().any(|p| p.window == f));
+}
+
+#[test]
+fn window_rail_reserves_zero_pixels_and_scales_on_both_edges() {
+    let left_cfg = Config::parse("[rail]\nenabled = true\nedge = \"left\"\n").unwrap();
+    let off_cfg = Config::parse("[rail]\nenabled = false\nedge = \"left\"\n").unwrap();
+    let right_scaled_cfg = Config::parse("[rail]\nenabled = true\nedge = \"right\"\n").unwrap();
+
+    let mut d_on = Desktop::new(left_cfg);
+    let mut d_off = Desktop::new(off_cfg);
+    for d in [&mut d_on, &mut d_off] {
+        d.open("Code.exe", "Code");
+        d.open("WindowsTerminal.exe", "Term");
+    }
+    assert_eq!(d_on.state.space(0).viewport, d_off.state.space(0).viewport);
+    assert_eq!(d_on.state.plan(), d_off.state.plan());
+    assert!(defi::rail::build_rail(&d_off.state, 0, false).is_none());
+    assert!(defi::rail::build_rail(&d_on.state, 99, false).is_none());
+
+    let notch = defi::rail::build_rail(&d_on.state, 0, false).unwrap();
+    assert_eq!(notch.edge, defi::rail::RailEdge::Left);
+    assert!(!notch.expanded);
+    assert!(notch.items.is_empty());
+    assert_eq!(notch.minimized_separator_y, None);
+    assert_eq!(notch.frame, Rect::new(0.0, (852.0 - 96.0) / 2.0, 6.0, 96.0));
+    assert!(defi::rail::contains_point(&notch, 1.0, notch.frame.center_y()));
+    assert!(!defi::rail::contains_point(&notch, 10.0, notch.frame.center_y()));
+    assert_eq!(defi::rail::hit_test(&notch, 1.0, notch.frame.center_y()), None);
+
+    let scaled_monitor = MonitorInfo {
+        id: "scaled".into(),
+        name: "scaled".into(),
+        frame: Rect::new(1920.0, 0.0, 2400.0, 1500.0),
+        work_area: Rect::new(1920.0, 0.0, 2400.0, 1440.0),
+        scale: 1.5,
+        primary: true,
+    };
+    let mut state = State::new(right_scaled_cfg, vec![scaled_monitor]);
+    state.window_opened(window(1, "Code.exe", 1920.0));
+    state.window_opened(window(2, "msedge.exe", 1920.0));
+    state.window_minimized(2);
+
+    let right_notch = defi::rail::build_rail(&state, 0, false).unwrap();
+    assert_eq!(right_notch.edge, defi::rail::RailEdge::Right);
+    assert_eq!(right_notch.frame, Rect::new(1920.0 + 2400.0 - 9.0, (1440.0 - 144.0) / 2.0, 9.0, 144.0));
+
+    let expanded = defi::rail::build_rail(&state, 0, true).unwrap();
+    let expected_h = 2.0 * 48.0 + 15.0;
+    assert_eq!(expanded.frame, Rect::new(1920.0 + 2400.0 - 270.0, (1440.0 - expected_h) / 2.0, 270.0, expected_h));
+    assert_eq!(expanded.minimized_separator_y, Some(expanded.frame.y + 48.0 + 7.5));
+}
+
+#[test]
+fn window_rail_orders_active_and_minimized_items_and_hit_tests() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("WindowsTerminal.exe", "Term");
+    let b = desktop.open("Code.exe", "Code");
+    let c = desktop.open("msedge.exe", "Edge");
+    let d = desktop.open("Obsidian.exe", "Notes");
+    let f = desktop.open_as("Calculator.exe", "Calc", Classification::Float);
+    let m_active = desktop.open("notepad.exe", "MinActive");
+    desktop.press("mod-u");
+    let m_other = desktop.open("slack.exe", "MinOther");
+    desktop.press("mod-i");
+    desktop.state.window_minimized(m_active);
+    desktop.state.window_minimized(m_other);
+    desktop.state.window_focused(a);
+
+    let view = defi::rail::build_rail(&desktop.state, 0, true).unwrap();
+    assert!(view.expanded);
+    let kinds: Vec<(u64, defi::rail::RailItemKind)> = view.items.iter().map(|i| (i.window, i.kind)).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (a, defi::rail::RailItemKind::Focused),
+            (b, defi::rail::RailItemKind::Visible),
+            (c, defi::rail::RailItemKind::Parked),
+            (d, defi::rail::RailItemKind::Parked),
+            (f, defi::rail::RailItemKind::Floating),
+            (m_active, defi::rail::RailItemKind::Minimized),
+            (m_other, defi::rail::RailItemKind::Minimized),
+        ]
+    );
+    assert!(view.minimized_separator_y.is_some());
+    assert!(view.items.iter().all(|i| !i.badge.is_empty() && !i.label.is_empty()));
+
+    let active_item = view.items.iter().find(|i| i.window == b).unwrap();
+    let min_item = view.items.iter().find(|i| i.window == m_other).unwrap();
+    assert_eq!(defi::rail::hit_test(&view, active_item.rect.center_x(), active_item.rect.center_y()), Some(b));
+    assert_eq!(defi::rail::hit_test(&view, min_item.rect.center_x(), min_item.rect.center_y()), Some(m_other));
+    assert_eq!(defi::rail::hit_test(&view, 500.0, 500.0), None);
+    let sep_y = view.minimized_separator_y.unwrap();
+    assert_eq!(defi::rail::hit_test(&view, view.frame.center_x(), sep_y), None);
+
+    // Click minimized item from rail -> restore + focus effects.
+    let clicked = defi::rail::hit_test(&view, min_item.rect.center_x(), min_item.rect.center_y()).unwrap();
+    let effects = desktop.state.activate_from_rail(clicked);
+    assert_eq!(effects.restore, Some(m_other));
+    assert_eq!(effects.focus, Some(m_other));
+}
+
+#[test]
+fn preview_renders_window_rail_notch_on_configured_edge() {
+    let left = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = true\nedge = \"left\"\n").unwrap());
+    let right = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = true\nedge = \"right\"\n").unwrap());
+    let off = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = false\nedge = \"left\"\n").unwrap());
+
+    let c_left = left.render();
+    let c_right = right.render();
+    let c_off = off.render();
+    let left_notch = defi::rail::build_rail(&left.state, 0, false).unwrap().frame;
+    let right_notch = defi::rail::build_rail(&right.state, 0, false).unwrap().frame;
+
+    let diff = |a: &defi::preview::Canvas, b: &defi::preview::Canvas, r: Rect| -> usize {
+        let (x0, y0, x1, y1) = (r.x as usize, r.y as usize, r.right() as usize, r.bottom() as usize);
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * a.width + x) * 4;
+                a.pixels[i..i + 4] != b.pixels[i..i + 4]
+            })
+            .count()
+    };
+    assert!(diff(&c_left, &c_off, left_notch) > 0, "left notch pixels must change when enabled");
+    assert_eq!(diff(&c_left, &c_off, right_notch), 0, "right edge stays untouched for left rail");
+    assert!(diff(&c_right, &c_off, right_notch) > 0, "right notch pixels must change when enabled on right");
+    assert_eq!(diff(&c_right, &c_off, left_notch), 0, "left edge stays untouched for right rail");
+}

@@ -326,3 +326,23 @@ fn store_ensure_starter_file_creates_minimal_pointer_without_overwriting() {
     store::ensure_starter_file(&starter).unwrap();
     assert_eq!(std::fs::read_to_string(&starter).unwrap(), custom);
 }
+
+#[test]
+fn rail_settings_round_trip_and_validate_edge() {
+    let config = Config::default();
+    let json = describe(&config, "");
+    let fields = json["fields"].as_array().unwrap();
+    let enabled = fields.iter().find(|f| f["id"] == "rail.enabled").unwrap();
+    assert_eq!(enabled["kind"], "toggle");
+    assert_eq!(enabled["value"], "true");
+    let edge = fields.iter().find(|f| f["id"] == "rail.edge").unwrap();
+    assert_eq!(edge["kind"], "choice");
+    assert_eq!(edge["options"], serde_json::json!(["left", "right"]));
+    assert_eq!(edge["value"], "left");
+
+    let updated = set(&config, "", &assign(&[("rail.enabled", "off"), ("rail.edge", "right")])).unwrap();
+    let parsed = Config::parse(&updated).unwrap();
+    assert!(!parsed.rail.enabled);
+    assert_eq!(parsed.rail.edge, "right");
+    assert!(set(&config, "", &assign(&[("rail.edge", "top")])).is_err());
+}

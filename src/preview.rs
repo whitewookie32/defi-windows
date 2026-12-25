@@ -241,6 +241,19 @@ pub fn render(state: &State, frames: &[(WindowId, Rect)]) -> Canvas {
         }
     }
 
+    if let Some(rail) = crate::rail::build_rail(state, mi, false) {
+        let rect = local(rail.frame);
+        canvas.fill(rect, Color(16, 20, 32, 220));
+        let strip_w = (3.0 * scale).max(2.0);
+        let strip_x = match rail.edge {
+            crate::rail::RailEdge::Left => rect.x,
+            crate::rail::RailEdge::Right => rect.right() - strip_w,
+        };
+        let strip_y = rect.y + 8.0 * scale;
+        let strip_h = (rect.height - 16.0 * scale).max(1.0);
+        canvas.fill(Rect::new(strip_x, strip_y, strip_w, strip_h), ACCENTS[2]);
+    }
+
     // Taskbar with the tray icon and its tooltip text.
     let work = local(monitor.info.work_area);
     let taskbar = Rect::new(0.0, work.bottom(), canvas.width as f64, canvas.height as f64 - work.bottom());
