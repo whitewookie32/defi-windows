@@ -18,8 +18,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::win::{self, wide};
-use crate::config::{Config, EXAMPLE_CONFIG};
-use crate::settings::{apply, values, Field, Kind, FIELDS};
+use crate::config::store;
+use crate::settings::{values, Field, Kind, FIELDS};
 
 const ID_SAVE: usize = 1;
 const ID_CANCEL: usize = 2;
@@ -107,13 +107,8 @@ pub fn open_native(path: &Path) {
         }
         return;
     }
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return win::message_box(&format!("Cannot read {}:\n{error}", path.display()), "Defi settings", MB_OK | MB_ICONWARNING),
-    };
-    let config = match Config::parse(&source) {
-        Ok(config) => config,
+    let (config, source) = match store::load_with_source(path) {
+        Ok(loaded) => loaded,
         Err(error) => {
             let text = format!("The config file has an error, so the settings window cannot show it:\n\n{error}\n\nFix it in the file, then open Settings again.");
             return win::message_box(&text, "Defi settings", MB_OK | MB_ICONWARNING);
@@ -320,16 +315,9 @@ fn save() {
     }) else {
         return;
     };
-    // The file as it is now, so edits made elsewhere since opening are kept.
-    let source = std::fs::read_to_string(&path).unwrap_or_default();
-    let result = apply(&source, &before, &after).and_then(|text| {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    });
-    match result {
-        Ok(()) => unsafe {
+    // Re-read the file inside the store so edits made elsewhere since opening are kept.
+    match store::save_settings(&path, &before, &after) {
+        Ok(_) => unsafe {
             let _ = DestroyWindow(window);
         },
         Err(error) => win::message_box(&format!("Nothing was saved.\n\n{error}"), "Defi settings", MB_OK | MB_ICONWARNING),
@@ -338,11 +326,9 @@ fn save() {
 
 fn open_file() {
     let Some(path) = FORM.with(|form| form.borrow().as_ref().map(|f| f.path.clone())) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if !path.exists() {
-        let _ = std::fs::write(&path, EXAMPLE_CONFIG);
+    if let Err(error) = store::ensure_starter_file(&path) {
+        win::message_box(&format!("Could not create config file.\n\n{error}"), "Defi settings", MB_OK | MB_ICONWARNING);
+        return;
     }
     let (operation, file) = (wide("open"), wide(&path.display().to_string()));
     unsafe {

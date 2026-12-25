@@ -244,13 +244,6 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn same_executable_name(left: &str, right: &str) -> bool {
-    fn basename(name: &str) -> &str {
-        name.rsplit(['\\', '/']).next().unwrap_or(name)
-    }
-    basename(left).eq_ignore_ascii_case(basename(right))
-}
-
 fn with_app(action: impl FnOnce(&mut App)) {
     APP.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -814,62 +807,22 @@ impl App {
         }
     }
 
-    /// Writes the effective app list through toml_edit, retaining comments and rules.
+    /// Writes the effective app list through the shared config store, retaining comments and rules.
     fn persist_floating_apps(&mut self, floating_apps: &[String]) {
-        let source = match std::fs::read_to_string(&self.config_path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => crate::config::EXAMPLE_CONFIG.to_string(),
+        match crate::config::store::persist_floating_apps(&self.config_path, floating_apps) {
+            Ok(_) => self.reload_config(true),
             Err(error) => {
-                logging::line(&format!("could not read config for floating_apps: {error}"));
-                self.tray.notify("Defi config error", "Could not read config.toml to update floating_apps.", true);
-                return;
-            }
-        };
-        let Ok(mut document) = source.parse::<toml_edit::DocumentMut>() else {
-            self.tray.notify("Defi config error", "Could not update floating_apps in config.toml.", true);
-            return;
-        };
-        let current = document.get_mut("floating_apps").and_then(toml_edit::Item::as_array_mut);
-        if let Some(array) = current {
-            for index in (0..array.len()).rev() {
-                let keep = array.get(index).and_then(toml_edit::Value::as_str).is_some_and(|name| {
-                    floating_apps.iter().any(|app| same_executable_name(app, name))
-                });
-                if !keep {
-                    array.remove(index);
-                }
-            }
-            for app in floating_apps {
-                if !array.iter().filter_map(toml_edit::Value::as_str).any(|name| same_executable_name(app, name)) {
-                    array.push(app.as_str());
-                }
-            }
-        } else {
-            let mut array = toml_edit::Array::new();
-            for app in floating_apps {
-                array.push(app.as_str());
-            }
-            document["floating_apps"] = toml_edit::value(array);
-        }
-        if let Some(parent) = self.config_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&self.config_path, document.to_string()) {
-            Ok(()) => self.reload_config(true),
-            Err(error) => {
-                logging::line(&format!("could not write floating_apps: {error}"));
-                self.tray.notify("Defi config error", "Could not save floating_apps to config.toml.", true);
+                logging::line(&format!("could not save floating_apps: {error}"));
+                self.tray.notify("Defi config error", &format!("Could not save floating_apps to config.toml: {error}"), true);
             }
         }
     }
 
     fn open_config(&self) {
-        if let Some(parent) = self.config_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if !self.config_path.exists() {
-            // Opening a missing file would fail; start from the commented example.
-            let _ = std::fs::write(&self.config_path, crate::config::EXAMPLE_CONFIG);
+        if let Err(error) = crate::config::store::ensure_starter_file(&self.config_path) {
+            logging::line(&format!("could not create starter config: {error}"));
+            self.tray.notify("Defi config error", &error, true);
+            return;
         }
         queue_ui(UiAction::Open(self.config_path.display().to_string()));
     }

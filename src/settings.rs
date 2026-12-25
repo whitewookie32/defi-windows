@@ -192,7 +192,11 @@ fn item(field: &Field, text: &str) -> Result<Option<Item>, String> {
         }
     };
     Ok(Some(match field.kind {
-        Kind::Toggle => Item::Value(Value::from(text == "true")),
+        Kind::Toggle => Item::Value(Value::from(match text {
+            "true" => true,
+            "false" => false,
+            _ => return Err(format!("\"{text}\" is not true or false")),
+        })),
         Kind::Number => Item::Value(number_value(parse_number(text)?)),
         Kind::Numbers => {
             let mut array = Array::new();

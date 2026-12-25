@@ -4,6 +4,7 @@
 
 mod rules;
 mod schema;
+pub mod store;
 mod validate;
 
 use std::path::{Path, PathBuf};
@@ -34,11 +35,7 @@ impl Config {
 
     /// A missing file gives the built-in defaults, as in the original.
     pub fn load(path: &Path) -> Result<Config, String> {
-        match std::fs::read_to_string(path) {
-            Ok(source) => Config::parse(&source),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
-        }
+        store::read_source(path).and_then(|source| Config::parse(&source))
     }
 
     /// `%APPDATA%\defi\config.toml`, or `~/.config/defi/config.toml` off Windows.
