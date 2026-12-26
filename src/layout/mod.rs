@@ -160,6 +160,34 @@ impl Workspace {
         columns::swap_focused_window(self, direction, space)
     }
 
+    /// Swaps the focused column's contents into the strictly largest shared auto-split
+    /// section while keeping each section's slot width anchored to its position.
+    pub fn promote_focused_to_largest(&mut self, space: &Space) -> bool {
+        if self.focused_layer != FocusLayer::Tiled || self.focused_column >= self.columns.len() {
+            return false;
+        }
+        let Some(target) = frames::largest_shared_slot(&self.columns, space) else {
+            return false;
+        };
+        let source = self.focused_column;
+        if source == target {
+            return false;
+        }
+        let (first, second) = if source < target {
+            let (left, right) = self.columns.split_at_mut(target);
+            (&mut left[source], &mut right[0])
+        } else {
+            let (left, right) = self.columns.split_at_mut(source);
+            (&mut right[0], &mut left[target])
+        };
+        std::mem::swap(&mut first.windows, &mut second.windows);
+        std::mem::swap(&mut first.focused_window, &mut second.focused_window);
+        std::mem::swap(&mut first.window_heights, &mut second.window_heights);
+        self.focused_column = target;
+        self.repair_scroll(space);
+        true
+    }
+
     pub fn learn_window_resize(&mut self, window: WindowId, frame: Rect, space: &Space) {
         let target = self.frames(space).into_iter().find(|(id, _)| *id == window).map(|(_, rect)| rect);
         let (Some(column_index), Some(target)) = (self.column_of(window), target) else { return };

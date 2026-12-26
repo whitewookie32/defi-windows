@@ -136,6 +136,31 @@ pub fn claim_column_width(workspace: &mut Workspace, index: usize, space: &Space
     column.automatic_width = false;
 }
 
+/// Returns the column index of the strictly largest section in an active shared 2- or
+/// 3-column layout when `focus_to_largest` is enabled (`None` for equal splits).
+pub(super) fn largest_shared_slot(columns: &[Column], space: &Space) -> Option<usize> {
+    if !space.settings.focus_to_largest || !space.settings.fill_single_window {
+        return None;
+    }
+    let widths = shared_pixel_widths(columns, space)?;
+    if widths.len() < 2 {
+        return None;
+    }
+    let mut best_idx = 0;
+    let mut max_w = f64::NEG_INFINITY;
+    let mut second_w = f64::NEG_INFINITY;
+    for (idx, width) in widths.into_iter().enumerate() {
+        if width > max_w {
+            second_w = max_w;
+            max_w = width;
+            best_idx = idx;
+        } else if width > second_w {
+            second_w = width;
+        }
+    }
+    (max_w > second_w + 1.0).then_some(best_idx)
+}
+
 /// Column widths in strip widths.
 pub fn column_strip_widths(columns: &[Column], space: &Space) -> Vec<f64> {
     let strip_width = strip_for_columns(columns, space).width;

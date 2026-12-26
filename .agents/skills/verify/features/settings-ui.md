@@ -27,16 +27,17 @@ Preconditions:
   ```json
   {"events": [
     {"t": 0.1, "type": "tap", "key": "group-layout"},
-    {"t": 0.3, "type": "tap", "key": "layout.gaps"},
-    {"t": 0.4, "type": "key", "name": "a", "cmd": true},
-    {"t": 0.5, "type": "type", "text": "12"},
-    {"t": 0.7, "type": "tap", "key": "layout.fill_single_window"},
-    {"t": 0.9, "type": "tap", "key": "save"}
+    {"t": 0.25, "type": "tap", "key": "layout.fill_single_window"},
+    {"t": 0.4, "type": "wheel", "key": "scroll", "dy": -500},
+    {"t": 0.6, "type": "tap", "key": "layout.gaps"},
+    {"t": 0.7, "type": "key", "name": "a", "cmd": true},
+    {"t": 0.8, "type": "type", "text": "12"},
+    {"t": 1.0, "type": "tap", "key": "save"}
   ]}
   ```
   Run `./target/debug/defi-settings --config "$VERIFY_TMP/config.toml" --script "$VERIFY_TMP/edit-save.json" --tree "$PROOF_DIR/settings-ui/after-save.tree.json" --snap "$PROOF_DIR/settings-ui/after-save.png"`. Exit code is `0`; `after-save.tree.json` shows `Saved. Defi reloads the file on its own.` in `status-text`.
 - **Confirm persistence from a second view.** Run `./target/debug/defi-settings --config "$VERIFY_TMP/config.toml" --get > "$PROOF_DIR/settings-ui/after-save.get.json"` and `./target/debug/defi --check-config --config "$VERIFY_TMP/config.toml"`. Both succeed; `layout.gaps` is `"12"` and `layout.fill_single_window` is `"false"`.
-- **Invalid value rejection.** Write `"$VERIFY_TMP/invalid.json"` to set `layout.gaps` to `"wide"` and tap `save`, then run `./target/debug/defi-settings --config "$VERIFY_TMP/config.toml" --script "$VERIFY_TMP/invalid.json" --tree "$PROOF_DIR/settings-ui/invalid.tree.json" --snap "$PROOF_DIR/settings-ui/invalid.png"`. `invalid.tree.json` shows a `Gap between windows (px): "wide" is not a number` status and `defi-settings --get` still shows `layout.gaps` as `"12"`.
+- **Invalid value rejection.** Write `"$VERIFY_TMP/invalid.json"` to navigate to `group-layout`, scroll (`{"t": 0.25, "type": "wheel", "key": "scroll", "dy": -500}`), set `layout.gaps` to `"wide"`, and tap `save`, then run `./target/debug/defi-settings --config "$VERIFY_TMP/config.toml" --script "$VERIFY_TMP/invalid.json" --tree "$PROOF_DIR/settings-ui/invalid.tree.json" --snap "$PROOF_DIR/settings-ui/invalid.png"`. `invalid.tree.json` shows a `Gap between windows (px): "wide" is not a number` status and `defi-settings --get` still shows `layout.gaps` as `"12"`.
 - **Revert draft.** Write `"$VERIFY_TMP/revert.json"` to type `"24"` into `layout.gaps` and tap `revert`, then check `defi-settings --get`: `layout.gaps` remains `"12"`.
 
 ## Gotchas

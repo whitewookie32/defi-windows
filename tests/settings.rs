@@ -538,3 +538,13 @@ two_window_split = 0.55
     assert!(raw.contains("# Keep trailing note."), "{raw}");
     assert!(raw.contains("DISPLAY2"), "{raw}");
 }
+
+#[test]
+fn focus_to_largest_round_trips_through_settings() {
+    let config = Config::default();
+    assert_eq!(values(&config, "")[index("focus_to_largest")], "true");
+    let updated = set(&config, "", &assign(&[("layout.focus_to_largest", "off")])).unwrap();
+    let parsed = Config::parse(&updated).unwrap();
+    assert!(!parsed.layout.focus_to_largest);
+    assert_eq!(values(&parsed, &updated)[index("focus_to_largest")], "false");
+}

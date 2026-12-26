@@ -437,3 +437,12 @@ fn rail_config_defaults_and_validates_edge() {
         assert_eq!(err, "invalid value: rail.edge", "edge={bad:?}");
     }
 }
+
+#[test]
+fn focus_to_largest_defaults_true_and_parses_false() {
+    assert!(Config::default().layout.focus_to_largest);
+    assert!(Config::default().layout_settings().focus_to_largest);
+    let off = Config::parse("[layout]\nfocus_to_largest = false\n").unwrap();
+    assert!(!off.layout.focus_to_largest);
+    assert!(!off.layout_settings().focus_to_largest);
+}

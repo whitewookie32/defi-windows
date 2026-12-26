@@ -5,8 +5,8 @@ use defi::classify::Classification;
 use defi::config::Config;
 use defi::geometry::Rect;
 use defi::layout::{
-    CenterFocusedColumn, Column, ColumnWidth, ColumnWidthChange, Direction, LayoutSettings, Space,
-    WindowHeightChange, WindowId, Workspace, WorkspaceKind,
+    CenterFocusedColumn, Column, ColumnWidth, ColumnWidthChange, Direction, FocusLayer,
+    LayoutSettings, Space, WindowHeightChange, WindowId, Workspace, WorkspaceKind,
 };
 use defi::state::{MonitorInfo, NewWindow, Placement, State};
 
@@ -805,4 +805,115 @@ fn moving_a_lone_pixel_column_scales_using_its_actual_strip_width() {
     state.execute(&defi::commands::Command::MoveColumnToMonitor(Direction::Right));
     // Source strip: 500 px -> Target strip: 1000 px -> 300 px scales to 600 px.
     assert_eq!(state.active_workspace(1).columns[0].width, ColumnWidth::Pixels(600.0));
+}
+
+#[test]
+fn promote_focused_to_largest_swaps_contents_in_three_and_asymmetric_two_splits() {
+    let settings = LayoutSettings {
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        three_window_center: 0.60,
+        two_window_split: 0.50,
+        focus_to_largest: true,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: settings.clone() };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    ws.insert_column(Column::automatic(3, 0.8), true, &space);
+
+    // Focusing left (0) swaps window 1 into center (1); focusing right (2) swaps window 3 in.
+    ws.select(1);
+    assert!(ws.promote_focused_to_largest(&space));
+    assert_eq!(ws.focused_column, 1);
+    assert_eq!(ws.columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(), vec![2, 1, 3]);
+    assert!(!ws.promote_focused_to_largest(&space), "already in center is a no-op");
+    ws.select(3);
+    assert!(ws.promote_focused_to_largest(&space));
+    assert_eq!(ws.focused_column, 1);
+    assert_eq!(ws.columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(), vec![2, 3, 1]);
+
+    // Equal 50/50 2-window split does not swap; asymmetric 65/35 and 35/65 swap into the larger side.
+    let mut ws2 = Workspace::new("two", WorkspaceKind::Named);
+    ws2.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws2.insert_column(Column::automatic(2, 0.8), true, &space);
+    ws2.select(2);
+    assert!(!ws2.promote_focused_to_largest(&space));
+    let left_big = Space {
+        viewport: space.viewport,
+        settings: LayoutSettings { two_window_split: 0.65, ..settings.clone() },
+    };
+    assert!(ws2.promote_focused_to_largest(&left_big));
+    assert_eq!(ws2.columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(), vec![2, 1]);
+    assert_eq!(ws2.focused_column, 0);
+    let right_big = Space {
+        viewport: space.viewport,
+        settings: LayoutSettings { two_window_split: 0.35, ..settings },
+    };
+    assert!(ws2.promote_focused_to_largest(&right_big));
+    assert_eq!(ws2.columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(ws2.focused_column, 1);
+}
+
+#[test]
+fn promote_focused_to_largest_keeps_manual_widths_stack_heights_and_respects_guards() {
+    let settings = LayoutSettings {
+        inner_horizontal_gap: 0.0,
+        inner_vertical_gap: 0.0,
+        outer_top_gap: 0.0,
+        outer_right_gap: 0.0,
+        outer_bottom_gap: 0.0,
+        outer_left_gap: 0.0,
+        three_window_center: 0.60,
+        focus_to_largest: true,
+        ..Default::default()
+    };
+    let space = Space { viewport: Rect::new(0.0, 0.0, 1000.0, 800.0), settings: settings.clone() };
+    let mut ws = Workspace::new("test", WorkspaceKind::Named);
+    ws.insert_column(Column::automatic(1, 0.8), true, &space);
+    ws.insert_column(Column::automatic(2, 0.8), true, &space);
+    ws.insert_column(Column::automatic(3, 0.8), true, &space);
+    // Stack window 4 under 1 and give window 4 a custom height share.
+    ws.insert_column_at(1, Column::automatic(4, 0.8), true, &space);
+    ws.join_focused_window(Direction::Left, &space).unwrap();
+    // Manually widen center column (2) to 70% so sides share 15% / 15%.
+    ws.select(2);
+    ws.set_focused_column_width(ColumnWidthChange::Set(ColumnWidth::Fraction(0.70)), &space);
+    ws.select(4);
+    ws.set_focused_window_height(WindowHeightChange::Share(0.30), &space);
+    assert!(ws.promote_focused_to_largest(&space));
+    assert_eq!(ws.focused_column, 1);
+    assert_eq!(ws.columns[1].windows, vec![1, 4]);
+    assert_eq!(ws.columns[1].focused_window, 1);
+    assert_eq!(ws.columns[1].width, ColumnWidth::Fraction(0.70));
+    assert!(!ws.columns[1].automatic_width);
+    assert!((frame(&ws, &space, 1).width - 700.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 2).width - 150.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 3).width - 150.0).abs() < 1e-9);
+    assert!((frame(&ws, &space, 4).height - 240.0).abs() < 1e-9);
+
+    // Guards: disabled flag, floating focus layer, maximized column, and 4+ columns.
+    ws.select(2);
+    let disabled = Space {
+        viewport: space.viewport,
+        settings: LayoutSettings { focus_to_largest: false, ..settings },
+    };
+    assert!(!ws.promote_focused_to_largest(&disabled));
+    ws.focused_layer = FocusLayer::Floating;
+    assert!(!ws.promote_focused_to_largest(&space));
+    ws.focused_layer = FocusLayer::Tiled;
+    ws.maximize_focused_column(&space);
+    ws.select(3);
+    assert!(!ws.promote_focused_to_largest(&space));
+    ws.select(2);
+    ws.maximize_focused_column(&space);
+    ws.insert_column(Column::automatic(5, 0.8), true, &space);
+    assert_eq!(ws.columns.len(), 4);
+    ws.select(1);
+    assert!(!ws.promote_focused_to_largest(&space));
 }

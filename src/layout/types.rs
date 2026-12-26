@@ -81,6 +81,8 @@ pub struct LayoutSettings {
     pub two_window_split: f64,
     /// Share of the centered strip given to the center of three automatic columns.
     pub three_window_center: f64,
+    /// Swap a newly focused tiled window into the largest active auto-split section.
+    pub focus_to_largest: bool,
     pub inner_horizontal_gap: f64,
     pub inner_vertical_gap: f64,
     pub outer_top_gap: f64,
@@ -101,6 +103,7 @@ impl Default for LayoutSettings {
             display_fill_percent: 100.0,
             two_window_split: 0.50,
             three_window_center: 0.60,
+            focus_to_largest: true,
             inner_horizontal_gap: 4.0,
             inner_vertical_gap: 4.0,
             outer_top_gap: 8.0,

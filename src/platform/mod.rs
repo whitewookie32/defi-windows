@@ -133,6 +133,7 @@ struct App {
     animator: Animator,
     last_close: Option<Instant>,
     hover: Option<(WindowId, Instant)>,
+    suppress_hover_at: Option<(i32, i32)>,
     dragging: Option<WindowId>,
 }
 
@@ -192,6 +193,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         },
         last_close: None,
         hover: None,
+        suppress_hover_at: None,
         dragging: None,
     };
     app.manage_existing_windows();
@@ -773,13 +775,11 @@ impl App {
         }
         if let Some(window) = effects.focus {
             if win::focus(window) && effects.warp_pointer {
-                if let Some(frame) = self.animator.targets.get(&window) {
-                    let inside = win::cursor().is_some_and(|(x, y)| frame.contains_point(x as f64, y as f64));
-                    if !inside {
-                        win::set_cursor(frame.center_x(), frame.center_y());
-                        self.hover = Some((window, Instant::now()));
-                    }
-                }
+                self.warp_pointer_to(window);
+            }
+        } else if effects.warp_pointer {
+            if let Some(window) = self.state.focused_window {
+                self.warp_pointer_to(window);
             }
         }
         if effects.cheatsheet {
@@ -1030,6 +1030,17 @@ impl App {
         }
     }
 
+    fn warp_pointer_to(&mut self, window: WindowId) {
+        if let Some(frame) = self.animator.targets.get(&window) {
+            let inside = win::cursor().is_some_and(|(x, y)| frame.contains_point(x as f64, y as f64));
+            if !inside {
+                win::set_cursor(frame.center_x(), frame.center_y());
+                self.suppress_hover_at = win::cursor();
+                self.hover = Some((window, Instant::now()));
+            }
+        }
+    }
+
     /// `focus_follows_mouse`: a window the pointer rests on for the configured delay
     /// takes focus when it needs no more scrolling than allowed.
     fn pointer_focus(&mut self) {
@@ -1039,6 +1050,14 @@ impl App {
         let buttons = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 };
         if buttons || self.animator.running {
             return;
+        }
+        let cursor = win::cursor();
+        if let Some((sx, sy)) = self.suppress_hover_at {
+            let Some((cx, cy)) = cursor else { return };
+            if (cx - sx).abs() <= 2 && (cy - sy).abs() <= 2 {
+                return;
+            }
+            self.suppress_hover_at = None;
         }
         let Some(window) = win::window_under_cursor() else { return };
         let delay = Duration::from_millis(self.state.config.input.focus_follows_mouse_delay_ms as u64);
@@ -1062,8 +1081,13 @@ impl App {
             return;
         }
         let plan = self.state.plan();
+        let new_targets: HashMap<WindowId, Rect> = plan.iter().map(|p| (p.window, p.frame)).collect();
+        if new_targets != self.animator.targets {
+            self.suppress_hover_at = win::cursor();
+            self.hover = None;
+        }
         let animator = &mut self.animator;
-        animator.targets = plan.iter().map(|p| (p.window, p.frame)).collect();
+        animator.targets = new_targets;
         animator.shown.retain(|id, _| animator.targets.contains_key(id));
         animator.applied.retain(|id, _| animator.targets.contains_key(id));
         for placement in &plan {

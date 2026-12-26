@@ -21,6 +21,7 @@ gaps = 4
 # center_focused_column = "never"   # "never", "always", "on-overflow"
 # always_center_single_column = false
 # fill_single_window = true        # a lone window fills the screen until a second opens
+# focus_to_largest = true          # swap a focused window into the largest auto-split section
 # reserved_top = 0
 # reserved_bottom = 0
 # contain_to_monitor = true        # keep each monitor's windows off its neighbours

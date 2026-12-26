@@ -59,6 +59,7 @@ impl State {
             active_saved_layouts,
             next_ordinary: 1,
             next_minimized_seq: 1,
+            cycle_snapshot: None,
         };
         for index in 0..state.monitors.len() {
             let trailing = state.new_workspace_id();
@@ -78,6 +79,7 @@ impl State {
     /// A reloaded config keeps workspaces, focus, widths and scroll positions; named
     /// workspaces it adds start on the primary monitor.
     pub fn set_config(&mut self, config: Config) {
+        self.cycle_snapshot = None;
         self.active_saved_layouts = active_saved_layouts_from_config(&config);
         self.config = config;
         self.reevaluate_windows();
@@ -90,7 +92,15 @@ impl State {
             }
         }
         self.maintain_workspaces();
+        for mi in 0..self.monitors.len() {
+            self.promote_focused_on(mi);
+        }
         self.repair_all();
+    }
+
+    pub(super) fn promote_focused_on(&mut self, monitor: usize) -> bool {
+        let space = self.space(monitor);
+        self.active_workspace_mut(monitor).promote_focused_to_largest(&space)
     }
 
     pub fn focused_app_id(&self) -> Option<&str> {

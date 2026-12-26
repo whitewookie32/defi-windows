@@ -56,12 +56,16 @@ its open windows immediately.
 A window that is alone on its desktop fills the screen (inside the gaps). When a
 second automatic window opens, the two split the centered **Display Fill** strip
 (`two_window_split`, default 50/50); a window you resized or set a width for keeps it,
-and the other takes the space left. A third automatic window switches to a centered
-3-column split (`three_window_center`, default 20/60/20). With four or more windows,
-the strip scrolls at normal column widths. When windows close back down to three,
-two, or one, the remaining windows expand automatically. Turn auto-splits and
-single-window fill off with **A lone window fills the screen** in Settings
-(`[layout] fill_single_window`).
+and the other takes the space left. A third automatic window switches to a centered 3-column split
+(`three_window_center`, default 20/60/20). By default (`layout.focus_to_largest =
+true`), focusing a tiled window in a smaller section of an active 2-window asymmetric
+or 3-window split swaps its column contents into the largest section while keeping
+each section's slot width fixed; `mod` + `Tab` keeps a cycling snapshot so it visits
+every window without ping-ponging, and `focus_follows_mouse` waits for pointer
+movement after layout shifts. With four or more windows, the strip scrolls at normal
+column widths. When windows close back down to three, two, or one, the remaining
+windows expand automatically. Turn auto-splits and single-window fill off with **A
+lone window fills the screen** in Settings (`[layout] fill_single_window`).
 
 To start it with Windows, put a shortcut to `defi.exe` in `shell:startup`.
 

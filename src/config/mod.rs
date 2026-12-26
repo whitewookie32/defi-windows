@@ -131,6 +131,7 @@ impl Config {
             display_fill_percent: layout.fill_percent,
             two_window_split: layout.two_window_split,
             three_window_center: layout.three_window_center,
+            focus_to_largest: layout.focus_to_largest,
             inner_horizontal_gap: gaps / 2.0,
             inner_vertical_gap: gaps / 2.0,
             outer_top_gap: layout.outer_top_gap.unwrap_or(gaps),

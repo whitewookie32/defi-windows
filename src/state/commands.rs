@@ -5,19 +5,29 @@ use super::types::{Effects, State, Taken};
 
 impl State {
     pub fn execute(&mut self, command: &Command) -> Effects {
+        if !matches!(command, Command::CycleWindows(_)) {
+            self.cycle_snapshot = None;
+        }
         let mut effects = Effects::default();
         let mi = self.focused_monitor;
         let space = self.space(mi);
         match command {
             Command::FocusColumn(direction) => {
                 let _ = self.active_workspace_mut(mi).focus_column(*direction, &space);
+                self.promote_focused_on(mi);
             }
-            Command::FocusColumnOrMonitor(direction) => self.focus_column_or_monitor(mi, *direction, &space),
+            Command::FocusColumnOrMonitor(direction) => {
+                self.focus_column_or_monitor(mi, *direction, &space);
+                self.promote_focused_on(self.focused_monitor);
+            }
             Command::FocusWindow(direction) => {
                 let _ = self.active_workspace_mut(mi).focus_window(*direction);
             }
             Command::FocusWindowOrWorkspace(direction) => self.focus_window_or_workspace(mi, *direction),
-            Command::FocusWindowPrevious => self.focus_previous_window(),
+            Command::FocusWindowPrevious => {
+                self.focus_previous_window();
+                self.promote_focused_on(self.focused_monitor);
+            }
             Command::CycleWindows(direction) => self.cycle_windows(mi, *direction),
             Command::FocusFloating(direction) => self.focus_floating(mi, *direction),
             Command::ActivateFloating => {
@@ -253,10 +263,22 @@ impl State {
     }
 
     fn cycle_windows(&mut self, monitor: usize, direction: Direction) {
-        let order = self.desktop_windows(monitor);
-        if order.is_empty() {
+        let current_order = self.desktop_windows(monitor);
+        if current_order.is_empty() {
+            self.cycle_snapshot = None;
             return;
         }
+        let ws_id = self.active_workspace(monitor).id.clone();
+        let reuse = self.cycle_snapshot.as_ref().is_some_and(|(m, id, snap)| {
+            *m == monitor
+                && id == &ws_id
+                && snap.len() == current_order.len()
+                && snap.iter().all(|w| current_order.contains(w))
+        });
+        if !reuse {
+            self.cycle_snapshot = Some((monitor, ws_id, current_order));
+        }
+        let order = self.cycle_snapshot.as_ref().unwrap().2.clone();
         let ws = self.active_workspace(monitor);
         let current = match ws.focused_layer {
             FocusLayer::Floating => ws.selected_floating_window(),
@@ -272,6 +294,7 @@ impl State {
         };
         self.focused_monitor = monitor;
         self.active_workspace_mut(monitor).select(order[next]);
+        self.promote_focused_on(monitor);
     }
 
     /// Cycling with the mouse wheel acts on the desktop under the pointer.
@@ -286,10 +309,12 @@ impl State {
 
     /// A window picked from the tray's window list.
     pub fn choose_window(&mut self, window: WindowId) -> Effects {
+        self.cycle_snapshot = None;
         let mut effects = Effects::default();
         if let Some((mi, wi)) = self.locate(window) {
             self.activate(mi, wi);
             self.monitors[mi].workspaces[wi].select(window);
+            self.promote_focused_on(mi);
             self.settle(&mut effects, true);
         }
         effects

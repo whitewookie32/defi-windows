@@ -124,6 +124,7 @@ pub struct State {
     pub active_saved_layouts: HashMap<String, String>,
     pub(super) next_ordinary: u64,
     pub(super) next_minimized_seq: u64,
+    pub(super) cycle_snapshot: Option<(usize, String, Vec<WindowId>)>,
 }
 
 pub(super) enum Taken {

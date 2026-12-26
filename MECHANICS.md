@@ -43,6 +43,8 @@ there first.
 | Display Fill minimum usable width | `min(full.width, 80 × clamp(column_count, 1, 3))` | **estimated** (Windows-specific) | `centered_strip`, `src/layout/frames.rs` |
 | 2-window auto-split | `0.25`–`0.75` (default `0.50`) for first automatic column; second gets remainder | **estimated** (Windows-specific) | `TWO_WINDOW_SPLIT_RANGE`, `src/config/mod.rs` |
 | 3-window auto-split | center `0.40`–`0.70` (default `0.60`); each side `(1 − center) / 2` | **estimated** (Windows-specific) | `THREE_WINDOW_CENTER_RANGE`, `src/config/mod.rs` |
+| Focus to largest section | `layout.focus_to_largest = true`; when `fill_single_window` is active and a 2- or 3-column shared layout has one strictly largest slot (`max > second + 1 px`), focusing a smaller slot swaps column contents (`windows`, `focused_window`, `window_heights`) into it while keeping slot widths fixed | **estimated** (Windows-specific) | `promote_focused_to_largest`, `src/layout/mod.rs` |
+| Cycle snapshot & hover guard | consecutive `CycleWindows` reuse the starting `desktop_windows` snapshot (when unchanged) to avoid ping-ponging; Windows `focus_follows_mouse` suppresses focus switches after target-layout shifts until the pointer moves `> 2 px` | **estimated** (Windows-specific) | `cycle_windows`, `src/state/commands.rs`; `pointer_focus`, `src/platform/mod.rs` |
 | Window Rail notch | `6 × 96` logical px, reserves `0 px` in layout | **estimated** (Windows-specific) | `src/rail.rs` |
 | Window Rail expanded overlay | `180` logical px wide, `32` px row height, `10` px gap before minimized section | **estimated** (Windows-specific) | `src/rail.rs` |
 

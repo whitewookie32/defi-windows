@@ -10,6 +10,7 @@ impl State {
         if app_id.is_empty() {
             return Effects::default();
         }
+        self.cycle_snapshot = None;
         self.toggle_float_app(&app_id);
         self.maintain_workspaces();
         self.repair_all();
@@ -115,6 +116,7 @@ impl State {
         if !matches!(classification, Classification::Tile | Classification::Float) {
             return effects;
         }
+        self.cycle_snapshot = None;
         let owner_location = new.owner.and_then(|owner| self.locate(owner));
         let floating = classification == Classification::Float;
         let (mi, wi) = if let Some(location) = owner_location {
@@ -179,6 +181,9 @@ impl State {
             } else {
                 let focus_inserted = focus_new || ws.columns.is_empty();
                 ws.insert_column(column, focus_inserted, &space);
+                if focus_new {
+                    ws.promote_focused_to_largest(&space);
+                }
             }
         }
         if follow {
@@ -200,6 +205,7 @@ impl State {
     }
 
     pub fn window_closed(&mut self, window: WindowId) -> Effects {
+        self.cycle_snapshot = None;
         let mut effects = Effects::default();
         let Some((mi, wi)) = self.locate(window) else {
             self.windows.remove(&window);
@@ -224,6 +230,9 @@ impl State {
         if self.previous_window == Some(window) {
             self.previous_window = None;
         }
+        if was_selected {
+            self.promote_focused_on(mi);
+        }
         self.settle(&mut effects, was_selected);
         effects
     }
@@ -231,6 +240,7 @@ impl State {
     /// OS minimized a managed window: remove it from its workspace strip/floating list
     /// while retaining metadata in `State` for Window Rail recovery.
     pub fn window_minimized(&mut self, window: WindowId) -> Effects {
+        self.cycle_snapshot = None;
         let mut effects = Effects::default();
         let Some((mi, wi)) = self.locate(window) else { return effects };
         let mon_id = self.monitors[mi].info.id.clone();
@@ -263,6 +273,9 @@ impl State {
         if self.focused_window == Some(window) {
             self.focused_window = None;
         }
+        if was_selected {
+            self.promote_focused_on(mi);
+        }
         self.settle(&mut effects, was_selected);
         effects
     }
@@ -270,12 +283,14 @@ impl State {
     /// OS restored a minimized managed window: re-insert it at its saved workspace/layer/slot,
     /// show that workspace, select it, and focus it.
     pub fn window_restored(&mut self, window: WindowId) -> Effects {
+        self.cycle_snapshot = None;
         let mut effects = Effects::default();
         let Some(managed) = self.windows.get(&window) else { return effects };
         if !managed.minimized {
             if let Some((mi, wi)) = self.locate(window) {
                 self.activate(mi, wi);
                 self.monitors[mi].workspaces[wi].select(window);
+                self.promote_focused_on(mi);
                 self.settle(&mut effects, true);
             }
             return effects;
@@ -322,6 +337,7 @@ impl State {
             self.monitors[mi].workspaces[wi].insert_column_at(index, column, true, &space);
         }
         self.activate(mi, wi);
+        self.promote_focused_on(mi);
         self.settle(&mut effects, true);
         effects
     }
@@ -340,8 +356,14 @@ impl State {
         if already {
             return effects;
         }
+        self.cycle_snapshot = None;
         self.activate(mi, wi);
         self.monitors[mi].workspaces[wi].select(window);
+        let space = self.space(mi);
+        let swapped = self.monitors[mi].workspaces[wi].promote_focused_to_largest(&space);
+        if swapped && self.config.input.mouse_follows_focus {
+            effects.warp_pointer = true;
+        }
         self.maintain_workspaces();
         self.repair_all();
         effects.relayout = true;
@@ -380,6 +402,7 @@ impl State {
     pub fn window_dropped(&mut self, window: WindowId, frame: Rect, x: f64, y: f64) -> Option<Effects> {
         let (mi, wi) = self.locate(window)?;
         let target = self.monitor_at(x, y).filter(|target| *target != mi)?;
+        self.cycle_snapshot = None;
         self.activate(mi, wi);
         if !self.monitors[mi].workspaces[wi].select(window) {
             return None;
@@ -432,6 +455,7 @@ impl State {
     }
 
     pub(super) fn toggle_floating(&mut self, monitor: usize) {
+        self.cycle_snapshot = None;
         let ws = self.active_workspace(monitor);
         let floating_selected = ws.focused_layer == FocusLayer::Floating || ws.columns.is_empty();
         let window = if floating_selected { ws.selected_floating_window() } else { ws.selected_tiled_window() };
