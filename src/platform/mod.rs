@@ -3,6 +3,7 @@
 //! windows; a notification-area icon pauses and quits. Everything decides through
 //! [`State`], so the behaviour is the one the unit tests check.
 
+mod rail;
 mod settings;
 mod tray;
 mod win;
@@ -45,6 +46,8 @@ const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_CYCLE: u32 = WM_APP + 3;
 /// `defi-settings.exe` failed: open the native settings window instead.
 const WM_APP_NATIVE_SETTINGS: u32 = WM_APP + 4;
+/// Hover or click activity from a native Window Rail overlay.
+const WM_APP_RAIL: u32 = WM_APP + 5;
 /// One notch of a mouse wheel; touchpads send smaller steps that add up to it.
 const WHEEL_DELTA: i32 = 120;
 
@@ -126,9 +129,11 @@ struct App {
     mouse_hook: Option<HHOOK>,
     hotkeys: Vec<Command>,
     tray: Tray,
+    rail: rail::RailOverlays,
     animator: Animator,
     last_close: Option<Instant>,
     hover: Option<(WindowId, Instant)>,
+    suppress_hover_at: Option<(i32, i32)>,
     dragging: Option<WindowId>,
 }
 
@@ -140,6 +145,11 @@ pub fn attach_parent_console() {
 
 pub fn alert(text: &str) {
     win::message_box(text, "Defi", MB_OK | MB_ICONWARNING);
+}
+
+/// Returns connected Windows display metadata for external crates such as `defi-settings`.
+pub fn monitors() -> Vec<crate::state::MonitorInfo> {
+    win::monitors()
 }
 
 pub fn run(config_path: PathBuf) -> Result<(), String> {
@@ -173,6 +183,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         mouse_hook: None,
         hotkeys: Vec::new(),
         tray: Tray::new(window, WM_APP_TRAY),
+        rail: rail::RailOverlays::new(),
         animator: Animator {
             shown: HashMap::new(),
             targets: HashMap::new(),
@@ -182,6 +193,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         },
         last_close: None,
         hover: None,
+        suppress_hover_at: None,
         dragging: None,
     };
     app.manage_existing_windows();
@@ -244,13 +256,6 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn same_executable_name(left: &str, right: &str) -> bool {
-    fn basename(name: &str) -> &str {
-        name.rsplit(['\\', '/']).next().unwrap_or(name)
-    }
-    basename(left).eq_ignore_ascii_case(basename(right))
-}
-
 fn with_app(action: impl FnOnce(&mut App)) {
     APP.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -287,6 +292,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             });
         }
         WM_APP_NATIVE_SETTINGS => with_app(|app| queue_ui(UiAction::NativeSettings(app.config_path.clone()))),
+        WM_APP_RAIL => with_app(|app| app.drain_rail_actions()),
         WM_DISPLAYCHANGE => with_app(|app| app.schedule_monitors()),
         WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => with_app(|app| app.schedule_monitors()),
         WM_DPICHANGED => with_app(|app| app.schedule_monitors()),
@@ -296,7 +302,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             }
             return LRESULT(1);
         }
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            MAIN_WINDOW.with(|w| w.set(0));
+            PostQuitMessage(0);
+        }
         other if other != 0 && other == TASKBAR_CREATED.with(Cell::get) => with_app(|app| app.tray.add()),
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
@@ -640,7 +649,7 @@ impl App {
                     self.apply(effects);
                 }
             }
-            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => {
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
                 if !managed {
                     if let Some(new) = self.describe(id, win::foreground() == Some(id), false) {
                         let effects = self.state.window_opened(new);
@@ -648,7 +657,25 @@ impl App {
                     }
                 }
             }
-            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_SYSTEM_MINIMIZESTART => {
+            EVENT_SYSTEM_MINIMIZEEND => {
+                if managed {
+                    if self.state.windows.get(&id).is_some_and(|w| w.minimized) {
+                        let effects = self.state.window_restored(id);
+                        self.apply(effects);
+                    }
+                } else if let Some(new) = self.describe(id, win::foreground() == Some(id), false) {
+                    let effects = self.state.window_opened(new);
+                    self.apply(effects);
+                }
+            }
+            EVENT_SYSTEM_MINIMIZESTART => {
+                if managed {
+                    self.animator.forget(id);
+                    let effects = self.state.window_minimized(id);
+                    self.apply(effects);
+                }
+            }
+            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => {
                 if managed {
                     self.last_close = Some(Instant::now());
                     self.animator.forget(id);
@@ -734,22 +761,25 @@ impl App {
     }
 
     fn apply(&mut self, effects: Effects) {
+        let mut rail_synced = false;
         if effects.toggle_float_app.is_some() {
             let floating_apps = self.state.config.floating_apps.clone();
             self.persist_floating_apps(&floating_apps);
         }
+        if let Some(window) = effects.restore {
+            win::restore(win::hwnd(window));
+        }
         if effects.relayout {
             self.relayout(true);
+            rail_synced = !self.paused;
         }
         if let Some(window) = effects.focus {
             if win::focus(window) && effects.warp_pointer {
-                if let Some(frame) = self.animator.targets.get(&window) {
-                    let inside = win::cursor().is_some_and(|(x, y)| frame.contains_point(x as f64, y as f64));
-                    if !inside {
-                        win::set_cursor(frame.center_x(), frame.center_y());
-                        self.hover = Some((window, Instant::now()));
-                    }
-                }
+                self.warp_pointer_to(window);
+            }
+        } else if effects.warp_pointer {
+            if let Some(window) = self.state.focused_window {
+                self.warp_pointer_to(window);
             }
         }
         if effects.cheatsheet {
@@ -764,14 +794,18 @@ impl App {
         }
         if effects.reload_config {
             self.reload_config(true);
+            rail_synced = true;
         }
         if effects.toggle_pause {
             self.set_paused(!self.paused);
+            rail_synced = true;
         }
         if effects.quit {
             unsafe {
                 let _ = DestroyWindow(self.window);
             }
+        } else if !rail_synced {
+            self.sync_rail();
         }
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if self.paused { " (paused)" } else { "" }));
     }
@@ -814,62 +848,22 @@ impl App {
         }
     }
 
-    /// Writes the effective app list through toml_edit, retaining comments and rules.
+    /// Writes the effective app list through the shared config store, retaining comments and rules.
     fn persist_floating_apps(&mut self, floating_apps: &[String]) {
-        let source = match std::fs::read_to_string(&self.config_path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => crate::config::EXAMPLE_CONFIG.to_string(),
+        match crate::config::store::persist_floating_apps(&self.config_path, floating_apps) {
+            Ok(_) => self.reload_config(true),
             Err(error) => {
-                logging::line(&format!("could not read config for floating_apps: {error}"));
-                self.tray.notify("Defi config error", "Could not read config.toml to update floating_apps.", true);
-                return;
-            }
-        };
-        let Ok(mut document) = source.parse::<toml_edit::DocumentMut>() else {
-            self.tray.notify("Defi config error", "Could not update floating_apps in config.toml.", true);
-            return;
-        };
-        let current = document.get_mut("floating_apps").and_then(toml_edit::Item::as_array_mut);
-        if let Some(array) = current {
-            for index in (0..array.len()).rev() {
-                let keep = array.get(index).and_then(toml_edit::Value::as_str).is_some_and(|name| {
-                    floating_apps.iter().any(|app| same_executable_name(app, name))
-                });
-                if !keep {
-                    array.remove(index);
-                }
-            }
-            for app in floating_apps {
-                if !array.iter().filter_map(toml_edit::Value::as_str).any(|name| same_executable_name(app, name)) {
-                    array.push(app.as_str());
-                }
-            }
-        } else {
-            let mut array = toml_edit::Array::new();
-            for app in floating_apps {
-                array.push(app.as_str());
-            }
-            document["floating_apps"] = toml_edit::value(array);
-        }
-        if let Some(parent) = self.config_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&self.config_path, document.to_string()) {
-            Ok(()) => self.reload_config(true),
-            Err(error) => {
-                logging::line(&format!("could not write floating_apps: {error}"));
-                self.tray.notify("Defi config error", "Could not save floating_apps to config.toml.", true);
+                logging::line(&format!("could not save floating_apps: {error}"));
+                self.tray.notify("Defi config error", &format!("Could not save floating_apps to config.toml: {error}"), true);
             }
         }
     }
 
     fn open_config(&self) {
-        if let Some(parent) = self.config_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if !self.config_path.exists() {
-            // Opening a missing file would fail; start from the commented example.
-            let _ = std::fs::write(&self.config_path, crate::config::EXAMPLE_CONFIG);
+        if let Err(error) = crate::config::store::ensure_starter_file(&self.config_path) {
+            logging::line(&format!("could not create starter config: {error}"));
+            self.tray.notify("Defi config error", &error, true);
+            return;
         }
         queue_ui(UiAction::Open(self.config_path.display().to_string()));
     }
@@ -926,7 +920,36 @@ impl App {
             self.relayout(true);
         }
         self.update_mouse_hook();
+        self.sync_rail();
         self.tray.set_tooltip(&format!("Defi - {}{}", self.state.status_line(), if paused { " (paused)" } else { "" }));
+    }
+
+    fn sync_rail(&mut self) {
+        self.rail.sync(&self.state, self.paused);
+    }
+
+    fn drain_rail_actions(&mut self) {
+        for action in rail::drain_actions() {
+            if self.paused {
+                continue;
+            }
+            match action {
+                rail::RailAction::Hover { rail_id, expanded } => {
+                    if self.rail.set_expanded(rail_id, expanded) {
+                        self.sync_rail();
+                    }
+                }
+                rail::RailAction::Click { rail_id, window } => {
+                    let collapsed = self.rail.set_expanded(rail_id, false);
+                    if let Some(window) = window {
+                        let effects = self.state.activate_from_rail(window);
+                        self.apply(effects);
+                    } else if collapsed {
+                        self.sync_rail();
+                    }
+                }
+            }
+        }
     }
 
     /// After a pause: forget windows that are gone and adopt ones that appeared.
@@ -935,7 +958,8 @@ impl App {
         for id in known {
             let window = win::hwnd(id);
             let traits = win::traits(window);
-            if !win::is_window(id) || classify(&traits) == Classification::Ignore {
+            let minimized = self.state.windows.get(&id).is_some_and(|w| w.minimized);
+            if !win::is_window(id) || (!minimized && classify(&traits) == Classification::Ignore) {
                 self.animator.forget(id);
                 self.state.window_closed(id);
             }
@@ -969,6 +993,8 @@ impl App {
         self.state.set_monitors(monitors);
         if !self.paused {
             self.relayout(true);
+        } else {
+            self.sync_rail();
         }
     }
 
@@ -1004,6 +1030,17 @@ impl App {
         }
     }
 
+    fn warp_pointer_to(&mut self, window: WindowId) {
+        if let Some(frame) = self.animator.targets.get(&window) {
+            let inside = win::cursor().is_some_and(|(x, y)| frame.contains_point(x as f64, y as f64));
+            if !inside {
+                win::set_cursor(frame.center_x(), frame.center_y());
+                self.suppress_hover_at = win::cursor();
+                self.hover = Some((window, Instant::now()));
+            }
+        }
+    }
+
     /// `focus_follows_mouse`: a window the pointer rests on for the configured delay
     /// takes focus when it needs no more scrolling than allowed.
     fn pointer_focus(&mut self) {
@@ -1013,6 +1050,14 @@ impl App {
         let buttons = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 };
         if buttons || self.animator.running {
             return;
+        }
+        let cursor = win::cursor();
+        if let Some((sx, sy)) = self.suppress_hover_at {
+            let Some((cx, cy)) = cursor else { return };
+            if (cx - sx).abs() <= 2 && (cy - sy).abs() <= 2 {
+                return;
+            }
+            self.suppress_hover_at = None;
         }
         let Some(window) = win::window_under_cursor() else { return };
         let delay = Duration::from_millis(self.state.config.input.focus_follows_mouse_delay_ms as u64);
@@ -1036,8 +1081,13 @@ impl App {
             return;
         }
         let plan = self.state.plan();
+        let new_targets: HashMap<WindowId, Rect> = plan.iter().map(|p| (p.window, p.frame)).collect();
+        if new_targets != self.animator.targets {
+            self.suppress_hover_at = win::cursor();
+            self.hover = None;
+        }
         let animator = &mut self.animator;
-        animator.targets = plan.iter().map(|p| (p.window, p.frame)).collect();
+        animator.targets = new_targets;
         animator.shown.retain(|id, _| animator.targets.contains_key(id));
         animator.applied.retain(|id, _| animator.targets.contains_key(id));
         for placement in &plan {
@@ -1059,6 +1109,7 @@ impl App {
             }
             self.push_frames(frames);
             self.stop_animation();
+            self.sync_rail();
             return;
         }
         if !self.animator.running {
@@ -1071,6 +1122,7 @@ impl App {
             }
         }
         self.tick();
+        self.sync_rail();
     }
 
     /// One animation frame: positions follow the spring, sizes change at once so apps
@@ -1167,6 +1219,7 @@ impl App {
                 let _ = UnhookWinEvent(hook);
             }
         }
+        self.rail.destroy();
         self.tray.remove();
     }
 }

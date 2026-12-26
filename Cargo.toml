@@ -1,6 +1,6 @@
 [package]
 name = "defi-win"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A Niri-inspired scrollable-tiling window manager for Windows 10/11, ported from Defi for macOS"
 license = "MIT"

@@ -66,6 +66,15 @@ workspace = "dev"
 }
 
 #[test]
+fn same_executable_name_trims_case_folds_and_rejects_empty() {
+    assert!(same_executable_name("  Raycast.exe ", "C:\\Tools\\RAYCAST.EXE"));
+    assert!(same_executable_name("/opt/app/Code.exe", "code.exe"));
+    assert!(!same_executable_name("", ""));
+    assert!(!same_executable_name("   ", "   "));
+    assert!(!same_executable_name("C:\\Tools\\", "Tools"));
+}
+
+#[test]
 fn built_in_shortcuts_use_three_layers() {
     let config = Config::default();
     assert_eq!(command_for(&config, "ctrl+alt-left").as_deref(), Some("focus-column left"));
@@ -308,4 +317,132 @@ fn the_wheel_modifier_follows_mod_and_rejects_nonsense() {
     assert_eq!(config.cycle_wheel_modifiers(), Some(MOD_WIN | MOD_SHIFT));
     assert!(Config::parse("[input]\ncycle_wheel_modifier = \"hyper\"").is_err());
     assert!(Config::default().layout.fill_single_window);
+}
+
+#[test]
+fn display_fill_split_and_saved_layout_defaults_and_validation() {
+    let defaults = Config::default();
+    assert_eq!(defaults.layout.fill_percent, 100.0);
+    assert_eq!(defaults.layout.two_window_split, 0.50);
+    assert_eq!(defaults.layout.three_window_center, 0.60);
+    assert!(defaults.displays.is_empty());
+    assert!(defaults.saved_layouts.is_empty());
+
+    let settings = defaults.layout_settings();
+    assert_eq!(settings.display_fill_percent, 100.0);
+    assert_eq!(settings.two_window_split, 0.50);
+    assert_eq!(settings.three_window_center, 0.60);
+
+    for (source, expected) in [
+        ("[layout]\nfill_percent = 0\n", "layout.fill_percent"),
+        ("[layout]\nfill_percent = 101\n", "layout.fill_percent"),
+        ("[layout]\ntwo_window_split = 0.24\n", "layout.two_window_split"),
+        ("[layout]\ntwo_window_split = 0.76\n", "layout.two_window_split"),
+        ("[layout]\nthree_window_center = 0.39\n", "layout.three_window_center"),
+        ("[layout]\nthree_window_center = 0.71\n", "layout.three_window_center"),
+        ("[displays.DISPLAY1]\nfill_percent = 0\n", "displays.DISPLAY1.fill_percent"),
+        ("[displays.DISPLAY1]\ntwo_window_split = 0.9\n", "displays.DISPLAY1.two_window_split"),
+        ("[displays.DISPLAY1]\nthree_window_center = 0.2\n", "displays.DISPLAY1.three_window_center"),
+        ("[[saved_layouts]]\nname = \"  \"\nsetup = \"DISPLAY1\"\n", "saved_layouts.name"),
+        ("[[saved_layouts]]\nname = \"Work\"\nsetup = \"  \"\n", "saved_layouts.setup"),
+        ("[[saved_layouts]]\nname = \"Dup\"\nsetup = \"DISPLAY1+DISPLAY1\"\n", "saved_layouts.setup"),
+        ("[[saved_layouts]]\nname = \"EmptyToken\"\nsetup = \"DISPLAY1+\"\n", "saved_layouts.setup"),
+        (
+            "[[saved_layouts]]\nname = \"Work\"\nsetup = \"DISPLAY1\"\n[saved_layouts.displays.DISPLAY1]\nfill_percent = 0\n",
+            "fill_percent",
+        ),
+        (
+            "[[saved_layouts]]\nname = \"Work\"\nsetup = \"DISPLAY1+DISPLAY2\"\n[[saved_layouts]]\nname = \"work\"\nsetup = \"DISPLAY2+DISPLAY1\"\n",
+            "duplicate",
+        ),
+        (
+            "[[saved_layouts]]\nname = \"A\"\nsetup = \"DISPLAY1\"\nactive = true\n[[saved_layouts]]\nname = \"B\"\nsetup = \"display1\"\nactive = true\n",
+            "active",
+        ),
+    ] {
+        let error = Config::parse(source).unwrap_err();
+        assert!(error.contains(expected), "{source:?} gave {error:?}");
+    }
+
+    assert_eq!(Config::parse("[layout]\nfill_percent = 1\n").unwrap().layout.fill_percent, 1.0);
+    assert_eq!(Config::parse("[layout]\nfill_percent = 25\n").unwrap().layout.fill_percent, 25.0);
+}
+
+#[test]
+fn display_setup_key_normalizes_and_sorts_names() {
+    use defi::config::display_setup_key_from_names;
+    assert_eq!(display_setup_key_from_names([r"\\.\DISPLAY2", "display1"]), "DISPLAY1+DISPLAY2");
+    assert_eq!(display_setup_key_from_names(["  laptop  "]), "LAPTOP");
+    assert_eq!(display_setup_key_from_names(["", "   "]), "");
+}
+
+#[test]
+fn effective_display_layout_resolves_saved_layout_then_display_then_defaults() {
+    let config = Config::parse(
+        r#"
+[layout]
+fill_percent = 95
+two_window_split = 0.55
+three_window_center = 0.58
+
+[displays.display1]
+fill_percent = 85
+two_window_split = 0.60
+
+[[saved_layouts]]
+name = "Daily"
+setup = "DISPLAY2+DISPLAY1"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 70
+
+[[saved_layouts]]
+name = "Other"
+setup = "DISPLAY1"
+active = false
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 50
+"#,
+    )
+    .unwrap();
+
+    // Active saved layout overrides fill_percent; two_window_split comes from [displays]; three_window_center from [layout].
+    assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY2", r"\\.\DISPLAY1"), (70.0, 0.60, 0.58));
+    // Display without saved override falls back to [displays] (none) then [layout].
+    assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY2", "DISPLAY2"), (95.0, 0.55, 0.58));
+    // Non-matching setup does NOT fall back by monitor count; it resolves [displays] -> [layout].
+    assert_eq!(config.effective_display_layout("DISPLAY1+DISPLAY3", "DISPLAY1"), (85.0, 0.60, 0.58));
+    // Single-monitor setup has no active saved layout ("Other" is inactive), so it uses [displays] -> [layout].
+    assert_eq!(config.effective_display_layout("DISPLAY1", "DISPLAY1"), (85.0, 0.60, 0.58));
+}
+
+#[test]
+fn rail_config_defaults_and_validates_edge() {
+    let defaults = Config::default();
+    assert!(defaults.rail.enabled);
+    assert_eq!(defaults.rail.edge, "left");
+
+    let right = Config::parse("[rail]\nenabled = false\nedge = \"right\"\n").unwrap();
+    assert!(!right.rail.enabled);
+    assert_eq!(right.rail.edge, "right");
+
+    let left = Config::parse("[rail]\nedge = \"left\"\n").unwrap();
+    assert!(left.rail.enabled);
+    assert_eq!(left.rail.edge, "left");
+
+    for bad in ["top", "bottom", "LEFT", ""] {
+        let err = Config::parse(&format!("[rail]\nedge = \"{bad}\"\n")).unwrap_err();
+        assert_eq!(err, "invalid value: rail.edge", "edge={bad:?}");
+    }
+}
+
+#[test]
+fn focus_to_largest_defaults_true_and_parses_false() {
+    assert!(Config::default().layout.focus_to_largest);
+    assert!(Config::default().layout_settings().focus_to_largest);
+    let off = Config::parse("[layout]\nfocus_to_largest = false\n").unwrap();
+    assert!(!off.layout.focus_to_largest);
+    assert!(!off.layout_settings().focus_to_largest);
 }

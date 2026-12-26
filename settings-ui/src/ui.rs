@@ -8,7 +8,7 @@ use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, spacer,
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch, TextArea, TextInput};
 use rune_theme_opencode::icons as oc;
 
-use crate::{App, Status, config_path};
+use crate::{App, Page, Status, config_path, studio};
 
 const SIDEBAR_W: f32 = 220.0;
 const NAV_PITCH: f32 = 30.0;
@@ -31,6 +31,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 fn glyph(group: &str) -> &'static rune::Icon {
     match group {
         "Layout" => &oc::LAYOUT_LEFT,
+        "Layout Studio" => &oc::MONITOR,
         "Mouse" => &oc::WINDOW_CURSOR,
         "Animation" => &oc::WAVEFORM,
         "Workspaces" => &oc::WORKSPACE,
@@ -43,16 +44,21 @@ fn sidebar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let w = SIDEBAR_W - 24.0;
     let groups = settings::groups();
-    let mut nav = el().key("nav").w(w).h(groups.len() as f32 * NAV_PITCH).child(
+    let total = groups.len() + 1;
+    let selected_index = match s.page {
+        Page::Settings(i) => i,
+        Page::Studio => groups.len(),
+    };
+    let mut nav = el().key("nav").w(w).h(total as f32 * NAV_PITCH).child(
         el().key("nav-sel")
-            .absolute(0.0, s.group as f32 * NAV_PITCH)
+            .absolute(0.0, selected_index as f32 * NAV_PITCH)
             .size(w, NAV_H)
             .radius(6.0)
             .fill(c.layer_03)
             .lead(motion::LEAD, motion::DEFAULT),
     );
     for (i, name) in groups.into_iter().enumerate() {
-        let selected = i == s.group;
+        let selected = i == selected_index;
         nav = nav.child(
             row()
                 .key(format!("group-{}", name.to_lowercase()))
@@ -65,11 +71,29 @@ fn sidebar(s: &App, k: &Kit) -> El {
                 .center_y()
                 .radius(6.0)
                 .hover(if selected { Color::TRANSPARENT } else { c.hover })
-                .on_press(move |s: &mut App| s.group = i)
+                .on_press(move |s: &mut App| s.page = Page::Settings(i))
                 .child(icon(glyph(name), 16.0).key("icon").color(if selected { c.icon_base } else { c.icon_muted }))
                 .child(text(name).key("label").font(k.ty.ui).color(if selected { c.text_base } else { c.text_muted })),
         );
     }
+    let studio_selected = s.page == Page::Studio;
+    let studio_index = total - 1;
+    nav = nav.child(
+        row()
+            .key("group-studio")
+            .role("tab")
+            .label("Layout Studio")
+            .absolute(0.0, studio_index as f32 * NAV_PITCH)
+            .size(w, NAV_H)
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .hover(if studio_selected { Color::TRANSPARENT } else { c.hover })
+            .on_press(|s: &mut App| s.page = Page::Studio)
+            .child(icon(glyph("Layout Studio"), 16.0).key("icon").color(if studio_selected { c.icon_base } else { c.icon_muted }))
+            .child(text("Layout Studio").key("label").font(k.ty.ui).color(if studio_selected { c.text_base } else { c.text_muted })),
+    );
     col()
         .key("sidebar")
         .w(SIDEBAR_W)
@@ -86,6 +110,10 @@ fn sidebar(s: &App, k: &Kit) -> El {
             Button::new("Open config file")
                 .variant(ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    if let Err(error) = defi::config::store::ensure_starter_file(config_path()) {
+                        s.status = Status::Error(error);
+                        return;
+                    }
                     if let Err(error) = tx.open_path(config_path()) {
                         s.status = Status::Error(format!("Cannot open {}: {error:?}", config_path().display()));
                     }
@@ -98,14 +126,20 @@ fn sidebar(s: &App, k: &Kit) -> El {
 }
 
 fn content(s: &App, k: &Kit, hair: f32) -> El {
-    let name = settings::groups()[s.group];
-    let fields: Vec<(usize, &Field)> = FIELDS.iter().enumerate().filter(|(_, f)| f.group == name).collect();
-    let page = if name == "Shortcuts" {
-        let (i, field) = fields[0];
-        col().child(header(k, name, field.help)).child(card(k, hair, vec![shortcuts(s, k, i, field)]))
-    } else {
-        let rows = fields.iter().map(|&(i, field)| setting(k, field, control(s, k, i, field))).collect();
-        col().child(header(k, name, blurb(name))).child(card(k, hair, rows))
+    let page = match s.page {
+        Page::Studio => studio::view(s, k, hair),
+        Page::Settings(group_index) => {
+            let name = settings::groups()[group_index];
+            let fields: Vec<(usize, &Field)> = FIELDS.iter().enumerate().filter(|(_, f)| f.group == name).collect();
+            let inner = if name == "Shortcuts" {
+                let (i, field) = fields[0];
+                col().child(header(k, name, field.help)).child(card(k, hair, vec![shortcuts(s, k, i, field)]))
+            } else {
+                let rows = fields.iter().map(|&(i, field)| setting(k, field, control(s, k, i, field))).collect();
+                col().child(header(k, name, blurb(name))).child(card(k, hair, rows))
+            };
+            inner.key(format!("page-{}", name.to_lowercase())).w_full().px(40.0).pt(32.0).pb(24.0).gap(20.0)
+        }
     };
     col()
         .key("content")
@@ -113,11 +147,7 @@ fn content(s: &App, k: &Kit, hair: f32) -> El {
         .h_full()
         .min_h(0.0)
         .fill(k.c.bg_base)
-        .child(
-            col().key("scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(
-                page.key(format!("page-{}", name.to_lowercase())).w_full().px(40.0).pt(32.0).pb(24.0).gap(20.0),
-            ),
-        )
+        .child(col().key("scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(page))
         .child(el().key("footer-edge").h(hair).w_full().fill(k.c.border_base))
         .child(footer(s, k))
 }
@@ -208,7 +238,7 @@ fn control(s: &App, k: &Kit, i: usize, field: &Field) -> El {
         _ => {
             let placeholder = match field.kind {
                 Kind::Suggest(options) => options.first().copied().unwrap_or(""),
-                Kind::Numbers => "0.33, 0.5, 0.67",
+                Kind::Numbers => "0.33, 0.5, 0.66, 0.8",
                 Kind::Names if field.key == "floating_apps" => "Raycast.exe, Skry.exe, Scry.exe, Taskmgr.exe",
                 Kind::Names => "main, web, chat",
                 _ => "",
@@ -241,7 +271,7 @@ fn shortcuts(s: &App, k: &Kit, i: usize, field: &Field) -> El {
 }
 
 fn footer(s: &App, k: &Kit) -> El {
-    let dirty = s.dirty();
+    let dirty = s.any_dirty();
     let (message, color) = match &s.status {
         Status::Error(error) => (error.lines().next().unwrap_or_default().to_string(), k.c.text_base),
         Status::Saved => ("Saved. Defi reloads the file on its own.".to_string(), k.c.text_muted),

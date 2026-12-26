@@ -8,9 +8,9 @@ Unicode True
   !error "Define PAYLOAD_DIR as the extracted Defi-Windows directory."
 !endif
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "Defi-Windows-0.1.0-x64-Setup.exe"
+  !define OUTPUT_FILE "Defi-Windows-0.2.0-x64-Setup.exe"
 !endif
-!define VERSION "0.1.0"
+!define VERSION "0.2.0"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DefiWindows"
 
 Name "Defi for Windows"
@@ -22,7 +22,7 @@ SetCompressor /SOLID lzma
 SetDatablockOptimize on
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.2.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Defi for Windows"
 VIAddVersionKey /LANG=1033 "FileDescription" "Defi for Windows installer"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"

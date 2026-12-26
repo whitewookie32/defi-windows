@@ -42,7 +42,7 @@ pub fn run() -> Report {
     let order: Vec<u64> = desktop.state.active_workspace(0).columns.iter().map(|c| c.windows[0]).collect();
     steps.push(step(
         "open",
-        columns == 4 && order == vec![first, second, third, fourth],
+        columns == 4 && order == vec![first, third, fourth, second],
         format!("4 windows opened, {columns} columns in order {order:?}"),
     ));
 
@@ -78,13 +78,13 @@ pub fn run() -> Report {
     desktop.press("mod-quote");
     let ws = desktop.state.active_workspace(0);
     let stacked = ws.columns.iter().find(|c| c.windows.len() == 2).map(|c| c.windows.clone());
-    passed &= stacked == Some(vec![third, second]) && ws.columns.len() == 3;
+    passed &= stacked == Some(vec![fourth, third]) && ws.columns.len() == 3;
     details.push(format!("join-window right stacks {stacked:?}"));
     let heights: Vec<f64> = desktop
         .state
         .plan()
         .iter()
-        .filter(|p| p.window == second || p.window == third)
+        .filter(|p| p.window == third || p.window == fourth)
         .map(|p| p.frame.height)
         .collect();
     passed &= heights.len() == 2 && (heights[0] - heights[1]).abs() < 1.0;
@@ -93,12 +93,15 @@ pub fn run() -> Report {
     passed &= maximized == ColumnWidth::Fraction(1.0);
     details.push(format!("maximize-column -> {maximized:?}"));
     desktop.press("mod-f");
+    // Three columns auto-share the strip, so widen the middle column to 0.80 to push column 3 off-screen.
+    desktop.press("mod-equal");
+    desktop.press("mod-equal");
     desktop.press("mod-home");
     desktop.animate(60);
-    let parked = desktop.is_parked(fourth);
-    let effects = desktop.state.window_focused(fourth);
+    let parked = desktop.is_parked(second);
+    let effects = desktop.state.window_focused(second);
     desktop.animate(60);
-    let revealed = !desktop.is_parked(fourth);
+    let revealed = !desktop.is_parked(second);
     passed &= parked && revealed && effects.relayout;
     details.push(format!("native focus on parked window: parked {parked} -> shown {revealed}"));
     desktop.press("mod-v");

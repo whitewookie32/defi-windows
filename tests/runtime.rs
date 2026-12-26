@@ -104,10 +104,14 @@ fn rules_send_windows_to_named_workspaces_and_follow_focus() {
 #[test]
 fn closing_the_focused_window_focuses_the_next_selection() {
     let mut desktop = Desktop::new(Config::default());
-    desktop.open("a.exe", "A");
+    let a = desktop.open("a.exe", "A");
     let b = desktop.open("b.exe", "B");
     let c = desktop.open("c.exe", "C");
-    desktop.press("mod-left");
+    // Opening c promotes it into the 60% center: [a, c, b].
+    assert_eq!(desktop.state.desktop_windows(0), vec![a, c, b]);
+    desktop.press("mod-right");
+    // Focusing b swaps it into the center: [a, b, c]; closing b focuses c.
+    assert_eq!(desktop.state.desktop_windows(0), vec![a, b, c]);
     let effects = desktop.state.window_closed(b);
     assert_eq!(effects.focus, Some(c));
 }
@@ -382,14 +386,92 @@ fn a_lone_window_fills_the_screen_until_a_second_one_opens() {
     assert!((full.width - (viewport.width - 16.0)).abs() < 1e-6);
 
     let b = desktop.open("b.exe", "B");
-    let strip = desktop.state.space(0).strip().width;
-    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
-    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+    let (left, right) = (desktop.frame_of(a).unwrap(), desktop.frame_of(b).unwrap());
+    assert!((left.x - full.x).abs() < 1e-6, "{left:?}");
+    assert!((right.x + right.width - (full.x + full.width)).abs() < 1e-6, "{right:?}");
+    assert!((left.width - right.width).abs() < 1e-6);
+    assert!((right.x - (left.x + left.width) - 8.0).abs() < 1e-6, "an inner gap between them");
 
     let effects = desktop.state.window_closed(b);
     desktop.apply(&effects);
     let again = desktop.frame_of(a).unwrap();
     assert!((again.width - full.width).abs() < 1e-6 && (again.x - full.x).abs() < 1e-6);
+
+    let b = desktop.open("b.exe", "B");
+    assert!((desktop.frame_of(a).unwrap().width - left.width).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().x - right.x).abs() < 1e-6, "reopening splits the same way");
+}
+
+#[test]
+fn a_second_window_takes_the_space_a_resized_window_leaves() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    desktop.press("mod-left");
+    let frame = desktop.frame_of(a).unwrap();
+    desktop.state.window_resized(a, Rect::new(frame.x, frame.y, 500.0, frame.height));
+    desktop.apply(&Default::default());
+    assert_eq!(desktop.state.active_workspace(0).columns[0].width, defi::layout::ColumnWidth::Pixels(508.0));
+    let (left, right) = (desktop.frame_of(a).unwrap(), desktop.frame_of(b).unwrap());
+    assert!((left.width - 500.0).abs() < 1e-6, "{left:?}");
+    assert!((right.x - (left.x + left.width) - 8.0).abs() < 1e-6, "{right:?}");
+    assert!((right.x + right.width - (1600.0 - 8.0)).abs() < 1e-6, "{right:?}");
+
+    let effects = desktop.state.window_closed(b);
+    desktop.apply(&effects);
+    assert!((desktop.frame_of(a).unwrap().width - (1600.0 - 16.0)).abs() < 1e-6);
+    let c = desktop.open("c.exe", "C");
+    assert!((desktop.frame_of(a).unwrap().width - 500.0).abs() < 1e-6, "the manual width survives");
+    assert!((desktop.frame_of(c).unwrap().x - right.x).abs() < 1e-6);
+}
+
+#[test]
+fn width_commands_start_from_the_split_width_and_keep_their_result() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let strip = desktop.state.space(0).strip().width;
+    desktop.press("mod-r");
+    assert_eq!(desktop.state.active_workspace(0).columns[1].width, defi::layout::ColumnWidth::Fraction(0.66));
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.66 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.34 - 8.0)).abs() < 1e-6, "the other column gives way");
+}
+
+#[test]
+fn three_automatic_windows_fill_20_60_20() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let c = desktop.open("c.exe", "C");
+    let strip = desktop.state.space(0).strip().width;
+    // The newly opened/focused window c takes the 60% center slot: [a, c, b].
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.20 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(c).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.20 - 8.0)).abs() < 1e-6);
+}
+
+#[test]
+fn four_windows_scroll_at_their_own_widths() {
+    let mut desktop = Desktop::new(Config::default());
+    desktop.open("a.exe", "A");
+    desktop.open("b.exe", "B");
+    desktop.open("c.exe", "C");
+    let d = desktop.open("d.exe", "D");
+    let strip = desktop.state.space(0).strip().width;
+    // Opening c promotes it to center before d inserts after it ([a, c, d, b]), so d scrolls past 1.0 strip.
+    assert!((desktop.frame_of(d).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
+    assert!(desktop.state.active_workspace(0).scroll_offset > 1.0);
+}
+
+#[test]
+fn a_maximized_column_leaves_the_second_window_its_default_width() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    desktop.press("mod-f");
+    let b = desktop.open("b.exe", "B");
+    let strip = desktop.state.space(0).strip().width;
+    assert!((desktop.frame_of(a).unwrap().width - (strip - 8.0)).abs() < 1e-6);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.8 - 8.0)).abs() < 1e-6);
 }
 
 #[test]
@@ -424,21 +506,22 @@ fn cycling_visits_every_window_and_wraps_around() {
     let b = desktop.open("b.exe", "B");
     let c = desktop.open("c.exe", "C");
     let d = desktop.open("d.exe", "D");
+    // Order after opening 3rd (promoted to center) then 4th (inserted right of center): [a, c, d, b].
     assert_eq!(focused(&desktop), Some(d));
     let viewport = desktop.state.space(0).viewport;
-    for expected in [a, b, c, d, a] {
+    for expected in [b, a, c, d, b] {
         desktop.press("mod-tab");
         assert_eq!(focused(&desktop), Some(expected));
         // The chosen window is scrolled fully into view.
         let frame = desktop.frame_of(expected).unwrap();
         assert!(frame.x >= viewport.x - 1e-6 && frame.x + frame.width <= viewport.x + viewport.width + 1e-6);
     }
-    for expected in [d, c, b] {
+    for expected in [d, c, a, b] {
         desktop.press("mod-shift-tab");
         assert_eq!(focused(&desktop), Some(expected));
     }
     desktop.press("mod-n");
-    assert_eq!(focused(&desktop), Some(c));
+    assert_eq!(focused(&desktop), Some(a));
     desktop.press("mod-shift-n");
     assert_eq!(focused(&desktop), Some(b));
 }
@@ -486,4 +569,450 @@ fn choosing_a_window_from_the_list_brings_its_desktop_forward() {
     assert_eq!(effects.focus, Some(a));
     assert_eq!(desktop.state.monitors[0].active_index(), 0);
     assert!(desktop.state.locate(b).is_some());
+}
+
+#[test]
+fn display_setup_switches_saved_layouts_on_connect_disconnect_and_activate() {
+    let config = Config::parse(
+        r#"
+[[saved_layouts]]
+name = "Laptop Daily"
+setup = "DISPLAY1"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 90
+two_window_split = 0.50
+
+[[saved_layouts]]
+name = "Laptop Focus"
+setup = "DISPLAY1"
+active = false
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 65
+two_window_split = 0.60
+
+[[saved_layouts]]
+name = "Docked Daily"
+setup = "DISPLAY1+DISPLAY2"
+active = true
+
+[saved_layouts.displays.DISPLAY1]
+fill_percent = 80
+two_window_split = 0.40
+
+[saved_layouts.displays.DISPLAY2]
+fill_percent = 70
+two_window_split = 0.55
+three_window_center = 0.50
+"#,
+    )
+    .unwrap();
+
+    let d1 = monitor(r"\\.\DISPLAY1", 0.0, true);
+    let d2 = monitor(r"\\.\DISPLAY2", 1920.0, false);
+    let mut state = State::new(config, vec![d1.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1");
+    assert_eq!(state.space(0).settings.display_fill_percent, 90.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.50);
+
+    // Unknown layout name or one belonging to another setup returns false and leaves state intact.
+    assert!(!state.activate_saved_layout("Docked Daily"));
+    assert_eq!(state.space(0).settings.display_fill_percent, 90.0);
+
+    // Switch active layout on laptop setup.
+    assert!(state.activate_saved_layout("laptop focus"));
+    assert_eq!(state.space(0).settings.display_fill_percent, 65.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.60);
+
+    // Connecting external monitor switches to the docked setup's active Saved Layout.
+    state.set_monitors(vec![d1.clone(), d2.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1+DISPLAY2");
+    assert_eq!(state.space(0).settings.display_fill_percent, 80.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.40);
+    assert_eq!(state.space(1).settings.display_fill_percent, 70.0);
+    assert_eq!(state.space(1).settings.three_window_center, 0.50);
+
+    // Verify rendered frames on monitor 1 reflect the docked Display Fill and split.
+    state.window_opened(window(1, "a.exe", 0.0));
+    state.window_opened(window(2, "b.exe", 0.0));
+    let full = 1920.0 - 8.0; // gaps = 8 -> outer 8 - inner 4 = 4 on each side
+    let strip = full * 0.80;
+    let first = state.plan().into_iter().find(|p| p.window == 1).unwrap().frame;
+    assert!((first.width - (strip * 0.40 - 8.0)).abs() < 1e-6, "{first:?}");
+
+    // Disconnecting the external monitor switches back to the laptop setup's last active layout
+    // ("Laptop Focus") without overwriting docked settings.
+    state.set_monitors(vec![d1.clone()]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1");
+    assert_eq!(state.space(0).settings.display_fill_percent, 65.0);
+    assert_eq!(state.space(0).settings.two_window_split, 0.60);
+
+    // Reconnecting restores the docked setup again.
+    state.set_monitors(vec![d1, d2]);
+    assert_eq!(state.display_setup_key(), "DISPLAY1+DISPLAY2");
+    assert_eq!(state.space(0).settings.display_fill_percent, 80.0);
+    assert_eq!(state.space(1).settings.display_fill_percent, 70.0);
+}
+
+#[test]
+fn minimizing_retains_window_skips_plan_and_activate_from_rail_restores_it() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let f = desktop.open_as("f.exe", "F", Classification::Float);
+    let ws0 = desktop.state.monitors[0].workspaces[0].id.clone();
+
+    // Minimize focused floating window: focus moves to a visible window on the workspace.
+    let effects = desktop.state.window_minimized(f);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(b));
+    let mf = desktop.state.windows.get(&f).expect("minimized window stays in state");
+    assert!(mf.minimized);
+    assert_eq!(mf.minimized_workspace.as_deref(), Some(ws0.as_str()));
+    assert!(!desktop.state.plan().iter().any(|p| p.window == f));
+    assert!(!desktop.state.desktop_windows(0).contains(&f));
+
+    // Minimize focused tiled window b: focus advances to a.
+    let effects = desktop.state.window_minimized(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(a));
+    assert_eq!(desktop.state.focused_window, Some(a));
+    assert!(!desktop.state.plan().iter().any(|p| p.window == b));
+    assert_eq!(desktop.state.desktop_windows(0), vec![a]);
+
+    // Minimize last visible window a: focused_window clears and no minimized window receives focus.
+    let effects = desktop.state.window_minimized(a);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, None);
+    assert_eq!(desktop.state.focused_window, None);
+    assert!(desktop.state.plan().is_empty());
+    assert!(desktop.state.desktop_windows(0).is_empty());
+
+    // Switch to workspace 2 and open c, then click minimized b from the rail.
+    desktop.press("mod-u");
+    let c = desktop.open("c.exe", "C");
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+    let effects = desktop.state.activate_from_rail(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.restore, Some(b));
+    assert_eq!(effects.focus, Some(b));
+    assert_eq!(desktop.state.monitors[0].active_index(), 0);
+    let mb = desktop.state.windows.get(&b).unwrap();
+    assert!(!mb.minimized);
+    assert_eq!(mb.minimized_workspace, None);
+    assert!(desktop.state.plan().iter().any(|p| p.window == b));
+
+    // Clicking non-minimized c switches back without emitting restore.
+    let effects = desktop.state.activate_from_rail(c);
+    assert_eq!(effects.restore, None);
+    assert_eq!(effects.focus, Some(c));
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+
+    // Restoring directly clears minimized state and re-emits focus.
+    let effects = desktop.state.window_restored(f);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(f));
+    assert!(!desktop.state.windows.get(&f).unwrap().minimized);
+    assert!(desktop.state.plan().iter().any(|p| p.window == f));
+}
+
+#[test]
+fn window_rail_reserves_zero_pixels_and_scales_on_both_edges() {
+    let left_cfg = Config::parse("[rail]\nenabled = true\nedge = \"left\"\n").unwrap();
+    let off_cfg = Config::parse("[rail]\nenabled = false\nedge = \"left\"\n").unwrap();
+    let right_scaled_cfg = Config::parse("[rail]\nenabled = true\nedge = \"right\"\n").unwrap();
+
+    let mut d_on = Desktop::new(left_cfg);
+    let mut d_off = Desktop::new(off_cfg);
+    for d in [&mut d_on, &mut d_off] {
+        d.open("Code.exe", "Code");
+        d.open("WindowsTerminal.exe", "Term");
+    }
+    assert_eq!(d_on.state.space(0).viewport, d_off.state.space(0).viewport);
+    assert_eq!(d_on.state.plan(), d_off.state.plan());
+    assert!(defi::rail::build_rail(&d_off.state, 0, false).is_none());
+    assert!(defi::rail::build_rail(&d_on.state, 99, false).is_none());
+
+    let notch = defi::rail::build_rail(&d_on.state, 0, false).unwrap();
+    assert_eq!(notch.edge, defi::rail::RailEdge::Left);
+    assert!(!notch.expanded);
+    assert!(notch.items.is_empty());
+    assert_eq!(notch.minimized_separator_y, None);
+    assert_eq!(notch.frame, Rect::new(0.0, (852.0 - 96.0) / 2.0, 6.0, 96.0));
+    assert!(defi::rail::contains_point(&notch, 1.0, notch.frame.center_y()));
+    assert!(!defi::rail::contains_point(&notch, 10.0, notch.frame.center_y()));
+    assert_eq!(defi::rail::hit_test(&notch, 1.0, notch.frame.center_y()), None);
+
+    let scaled_monitor = MonitorInfo {
+        id: "scaled".into(),
+        name: "scaled".into(),
+        frame: Rect::new(1920.0, 0.0, 2400.0, 1500.0),
+        work_area: Rect::new(1920.0, 0.0, 2400.0, 1440.0),
+        scale: 1.5,
+        primary: true,
+    };
+    let mut state = State::new(right_scaled_cfg, vec![scaled_monitor]);
+    state.window_opened(window(1, "Code.exe", 1920.0));
+    state.window_opened(window(2, "msedge.exe", 1920.0));
+    state.window_minimized(2);
+
+    let right_notch = defi::rail::build_rail(&state, 0, false).unwrap();
+    assert_eq!(right_notch.edge, defi::rail::RailEdge::Right);
+    assert_eq!(right_notch.frame, Rect::new(1920.0 + 2400.0 - 9.0, (1440.0 - 144.0) / 2.0, 9.0, 144.0));
+
+    let expanded = defi::rail::build_rail(&state, 0, true).unwrap();
+    let expected_h = 2.0 * 48.0 + 15.0;
+    assert_eq!(expanded.frame, Rect::new(1920.0 + 2400.0 - 270.0, (1440.0 - expected_h) / 2.0, 270.0, expected_h));
+    assert_eq!(expanded.minimized_separator_y, Some(expanded.frame.y + 48.0 + 7.5));
+}
+
+#[test]
+fn window_rail_orders_active_and_minimized_items_and_hit_tests() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("WindowsTerminal.exe", "Term");
+    let b = desktop.open("Code.exe", "Code");
+    let c = desktop.open("msedge.exe", "Edge");
+    let d = desktop.open("Obsidian.exe", "Notes");
+    let f = desktop.open_as("Calculator.exe", "Calc", Classification::Float);
+    let m_active = desktop.open("notepad.exe", "MinActive");
+    desktop.press("mod-u");
+    let m_other = desktop.open("slack.exe", "MinOther");
+    desktop.press("mod-i");
+    desktop.state.window_minimized(m_active);
+    desktop.state.window_minimized(m_other);
+    desktop.state.window_focused(a);
+
+    let view = defi::rail::build_rail(&desktop.state, 0, true).unwrap();
+    assert!(view.expanded);
+    let kinds: Vec<(u64, defi::rail::RailItemKind)> = view.items.iter().map(|i| (i.window, i.kind)).collect();
+    // Opening c swapped it into center before d opened right of c -> [a, c, d, b].
+    assert_eq!(
+        kinds,
+        vec![
+            (a, defi::rail::RailItemKind::Focused),
+            (c, defi::rail::RailItemKind::Visible),
+            (d, defi::rail::RailItemKind::Parked),
+            (b, defi::rail::RailItemKind::Parked),
+            (f, defi::rail::RailItemKind::Floating),
+            (m_active, defi::rail::RailItemKind::Minimized),
+            (m_other, defi::rail::RailItemKind::Minimized),
+        ]
+    );
+    assert!(view.minimized_separator_y.is_some());
+    assert!(view.items.iter().all(|i| !i.badge.is_empty() && !i.label.is_empty()));
+
+    let active_item = view.items.iter().find(|i| i.window == b).unwrap();
+    let min_item = view.items.iter().find(|i| i.window == m_other).unwrap();
+    assert_eq!(defi::rail::hit_test(&view, active_item.rect.center_x(), active_item.rect.center_y()), Some(b));
+    assert_eq!(defi::rail::hit_test(&view, min_item.rect.center_x(), min_item.rect.center_y()), Some(m_other));
+    assert_eq!(defi::rail::hit_test(&view, 500.0, 500.0), None);
+    let sep_y = view.minimized_separator_y.unwrap();
+    assert_eq!(defi::rail::hit_test(&view, view.frame.center_x(), sep_y), None);
+
+    // Click minimized item from rail -> restore + focus effects.
+    let clicked = defi::rail::hit_test(&view, min_item.rect.center_x(), min_item.rect.center_y()).unwrap();
+    let effects = desktop.state.activate_from_rail(clicked);
+    assert_eq!(effects.restore, Some(m_other));
+    assert_eq!(effects.focus, Some(m_other));
+}
+
+#[test]
+fn preview_renders_window_rail_notch_on_configured_edge() {
+    let left = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = true\nedge = \"left\"\n").unwrap());
+    let right = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = true\nedge = \"right\"\n").unwrap());
+    let off = defi::demo::screenshot_scene(Config::parse("[rail]\nenabled = false\nedge = \"left\"\n").unwrap());
+
+    let c_left = left.render();
+    let c_right = right.render();
+    let c_off = off.render();
+    let left_notch = defi::rail::build_rail(&left.state, 0, false).unwrap().frame;
+    let right_notch = defi::rail::build_rail(&right.state, 0, false).unwrap().frame;
+
+    let diff = |a: &defi::preview::Canvas, b: &defi::preview::Canvas, r: Rect| -> usize {
+        let (x0, y0, x1, y1) = (r.x as usize, r.y as usize, r.right() as usize, r.bottom() as usize);
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * a.width + x) * 4;
+                a.pixels[i..i + 4] != b.pixels[i..i + 4]
+            })
+            .count()
+    };
+    assert!(diff(&c_left, &c_off, left_notch) > 0, "left notch pixels must change when enabled");
+    assert_eq!(diff(&c_left, &c_off, right_notch), 0, "right edge stays untouched for left rail");
+    assert!(diff(&c_right, &c_off, right_notch) > 0, "right notch pixels must change when enabled on right");
+    assert_eq!(diff(&c_right, &c_off, left_notch), 0, "left edge stays untouched for right rail");
+}
+
+#[test]
+fn minimizing_one_of_two_tiled_windows_expands_remaining_and_updates_status() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let viewport = desktop.state.space(0).viewport;
+    assert!(desktop.state.status_line().ends_with("column 2/2"));
+
+    let effects = desktop.state.window_minimized(b);
+    assert!(effects.relayout);
+    assert_eq!(effects.focus, Some(a));
+    assert!(desktop.state.status_line().ends_with("column 1/1"));
+    let frame = desktop.frame_of(a).unwrap();
+    assert!((frame.width - (viewport.width - 16.0)).abs() < 1e-6, "{frame:?}");
+}
+
+#[test]
+fn closing_last_visible_window_does_not_focus_or_restore_minimized_window() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    desktop.state.window_minimized(a);
+    assert!(desktop.state.windows.get(&a).unwrap().minimized);
+
+    let effects = desktop.state.window_closed(b);
+    assert_eq!(effects.focus, None);
+    assert!(desktop.state.windows.get(&a).unwrap().minimized);
+    assert!(desktop.state.active_workspace(0).is_empty());
+}
+
+#[test]
+fn minimizing_all_windows_switching_workspace_and_clicking_rail_restores_slot() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let ws1_id = desktop.state.monitors[0].workspaces[0].id.clone();
+
+    desktop.state.window_minimized(a);
+    desktop.state.window_minimized(b);
+    desktop.press("mod-u");
+    assert_eq!(desktop.state.monitors[0].active_index(), 1);
+    assert_eq!(desktop.state.monitors[0].workspaces[0].id, ws1_id, "workspace with minimized windows stays alive");
+
+    // Click minimized b in rail -> switches back to ws1 and restores b at its slot.
+    let effects = desktop.state.activate_from_rail(b);
+    assert_eq!(effects.restore, Some(b));
+    assert_eq!(effects.focus, Some(b));
+    assert_eq!(desktop.state.monitors[0].active, ws1_id);
+    assert_eq!(desktop.state.monitors[0].workspaces[0].columns[0].windows, vec![b]);
+
+    // Restoring a inserts it back at column index 0 (before b).
+    let effects = desktop.state.window_restored(a);
+    assert_eq!(effects.focus, Some(a));
+    assert_eq!(
+        desktop.state.monitors[0].workspaces[0].columns.iter().map(|c| c.windows[0]).collect::<Vec<_>>(),
+        vec![a, b]
+    );
+}
+
+#[test]
+fn closing_minimized_window_removes_it_and_allows_workspace_pruning() {
+    let mut desktop = Desktop::new(Config::default());
+    let a = desktop.open("a.exe", "A");
+    let ws1_id = desktop.state.monitors[0].workspaces[0].id.clone();
+    desktop.state.window_minimized(a);
+    desktop.press("mod-u");
+    desktop.open("b.exe", "B");
+    assert!(desktop.state.find_workspace(&ws1_id).is_some());
+
+    desktop.state.window_closed(a);
+    assert!(!desktop.state.windows.contains_key(&a));
+    assert!(desktop.state.find_workspace(&ws1_id).is_none());
+}
+
+#[test]
+fn focus_to_largest_swaps_on_every_focus_path_and_preserves_move_column() {
+    let mut desktop = Desktop::new(Config::default());
+    let strip = desktop.state.space(0).strip().width;
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let c = desktop.open("c.exe", "C");
+    // New 3rd window swaps into center.
+    assert_eq!(desktop.state.desktop_windows(0), vec![a, c, b]);
+    assert!((desktop.frame_of(c).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+
+    // window_focused (click) promotes left window into center.
+    desktop.state.window_focused(a);
+    assert_eq!(desktop.state.desktop_windows(0), vec![c, a, b]);
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+
+    // Keyboard focus (mod-right) promotes right window into center.
+    desktop.press("mod-right");
+    assert_eq!(desktop.state.desktop_windows(0), vec![c, b, a]);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+
+    // choose_window promotes chosen window into center.
+    desktop.state.choose_window(c);
+    assert_eq!(desktop.state.desktop_windows(0), vec![b, c, a]);
+
+    // activate_from_rail promotes window (and restored minimized window).
+    desktop.state.activate_from_rail(a);
+    assert_eq!(desktop.state.desktop_windows(0), vec![b, a, c]);
+    desktop.state.window_minimized(c);
+    let effects = desktop.state.activate_from_rail(c);
+    assert_eq!(effects.restore, Some(c));
+    assert_eq!(desktop.state.desktop_windows(0), vec![b, c, a]);
+
+    // MoveColumn does NOT get undone by swap-on-focus.
+    desktop.press("mod-cmd-left");
+    assert_eq!(desktop.state.desktop_windows(0), vec![c, b, a]);
+    assert_eq!(desktop.state.selected_window(), Some(c));
+
+    // Disabling focus_to_largest keeps static positions; reloading true promotes immediately.
+    let off = Config::parse("[layout]\nfocus_to_largest = false\n").unwrap();
+    desktop.state.set_config(off);
+    desktop.state.window_focused(a);
+    assert_eq!(desktop.state.desktop_windows(0), vec![c, b, a]);
+    desktop.state.set_config(Config::default());
+    assert_eq!(desktop.state.desktop_windows(0), vec![c, a, b]);
+}
+
+#[test]
+fn asymmetric_two_window_split_swaps_and_mouse_follows_focus_warps() {
+    let cfg = Config::parse(
+        "[layout]\ntwo_window_split = 0.70\n[input]\nmouse_follows_focus = true\n",
+    )
+    .unwrap();
+    let mut desktop = Desktop::new(cfg);
+    let strip = desktop.state.space(0).strip().width;
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    // Newly opened focused window b takes the 70% slot on the left.
+    assert_eq!(desktop.state.desktop_windows(0), vec![b, a]);
+    assert!((desktop.frame_of(b).unwrap().width - (strip * 0.70 - 8.0)).abs() < 1e-6);
+
+    let effects = desktop.state.window_focused(a);
+    assert!(effects.warp_pointer, "swapping focused window should warp pointer when mouse_follows_focus is on");
+    assert_eq!(desktop.state.desktop_windows(0), vec![a, b]);
+    assert!((desktop.frame_of(a).unwrap().width - (strip * 0.70 - 8.0)).abs() < 1e-6);
+}
+
+#[test]
+fn mod_tab_cycles_all_three_tiled_and_floating_without_ping_ponging() {
+    let mut desktop = Desktop::new(Config::default());
+    let strip = desktop.state.space(0).strip().width;
+    let a = desktop.open("a.exe", "A");
+    let b = desktop.open("b.exe", "B");
+    let c = desktop.open("c.exe", "C");
+    let f = desktop.open_as("f.exe", "F", Classification::Float);
+    // Starting order: [a, c, b, f], focused on f.
+    assert_eq!(desktop.state.desktop_windows(0), vec![a, c, b, f]);
+
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        desktop.press("mod-tab");
+        let sel = desktop.state.selected_window().unwrap();
+        seen.push(sel);
+        if sel != f {
+            assert!((desktop.frame_of(sel).unwrap().width - (strip * 0.60 - 8.0)).abs() < 1e-6);
+        }
+    }
+    assert_eq!(seen, vec![a, c, b, f]);
+
+    let mut back = Vec::new();
+    for _ in 0..4 {
+        desktop.press("mod-shift-tab");
+        back.push(desktop.state.selected_window().unwrap());
+    }
+    assert_eq!(back, vec![b, c, a, f]);
 }

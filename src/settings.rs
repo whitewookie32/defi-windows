@@ -4,7 +4,7 @@
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-use crate::config::Config;
+use crate::config::{store, Config};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -62,7 +62,11 @@ const MODIFIERS: &[&str] = &["ctrl+alt", "alt", "cmd", "ctrl+shift", "cmd+alt", 
 pub const FIELDS: &[Field] = &[
     field("General", "", "mod", "Modifier keys (mod)", "Held for every Defi shortcut that says mod, e.g. ctrl+alt.", Kind::Suggest(MODIFIERS)),
     field("General", "", "floating_apps", "Floating apps", "Executable names that always open as floating windows, comma-separated.", Kind::Names),
-    field("Layout", "layout", "fill_single_window", "A lone window fills the screen", "With one window on a desktop it takes the full width; a second window splits it again.", Kind::Toggle),
+    field("Layout", "layout", "fill_single_window", "A lone window fills the screen", "With one window it fills the screen; two or three automatic windows share the Display Fill strip instead of scrolling.", Kind::Toggle),
+    field("Layout", "layout", "fill_percent", "Display fill (%)", "Percentage of a monitor's usable width used for two or more columns (1 to 100).", Kind::Number),
+    field("Layout", "layout", "two_window_split", "Two-window split ratio (0.25 to 0.75)", "Share of the strip given to the first of two automatic columns.", Kind::Number),
+    field("Layout", "layout", "three_window_center", "Three-window center share (0.40 to 0.70)", "Share of the strip given to the center of three automatic columns.", Kind::Number),
+    field("Layout", "layout", "focus_to_largest", "Move focused window to largest section", "When focusing a window in a smaller auto-split section, swap it into the largest section (such as the center of a 3-window split).", Kind::Toggle),
     field("Layout", "layout", "default_column_width", "New window width (0.05 to 1)", "Width of a new window as a share of the screen.", Kind::Number),
     field("Layout", "layout", "preset_column_widths", "Width presets", "Widths the resize shortcut steps through, comma-separated.", Kind::Numbers),
     field("Layout", "layout", "center_focused_column", "Center the focused column", "When the focused window scrolls to the middle of the screen.", Kind::Choice(&["never", "always", "on-overflow"])),
@@ -71,6 +75,8 @@ pub const FIELDS: &[Field] = &[
     field("Layout", "layout", "reserved_top", "Space kept free at top (px)", "Pixels left free at the top, for a bar or dock.", Kind::Number),
     field("Layout", "layout", "reserved_bottom", "Space kept free at bottom (px)", "Pixels left free at the bottom, for a bar or dock.", Kind::Number),
     field("Layout", "layout", "contain_to_monitor", "Keep windows on their own monitor", "Windows stay on the monitor they belong to instead of scrolling across.", Kind::Toggle),
+    field("Layout", "rail", "enabled", "Show Window Rail", "Show an edge notch that expands into a list of workspace and minimized windows.", Kind::Toggle),
+    field("Layout", "rail", "edge", "Window Rail edge", "Which monitor edge hosts the Window Rail notch.", Kind::Choice(&["left", "right"])),
     field("Mouse", "input", "focus_follows_mouse", "Focus follows the mouse", "Hovering over a window focuses it.", Kind::Toggle),
     field("Mouse", "input", "focus_follows_mouse_delay_ms", "Focus delay (ms)", "How long the pointer rests before focus moves.", Kind::Number),
     field("Mouse", "input", "mouse_follows_focus", "Mouse follows focus", "The pointer jumps to the window that gains focus.", Kind::Toggle),
@@ -112,6 +118,10 @@ fn value(config: &Config, source: &str, field: &Field) -> String {
         ("", "mod") => config.mod_value.clone(),
         ("", "floating_apps") => config.floating_apps.join(", "),
         ("layout", "fill_single_window") => flag(layout.fill_single_window),
+        ("layout", "fill_percent") => number(layout.fill_percent),
+        ("layout", "two_window_split") => number(layout.two_window_split),
+        ("layout", "three_window_center") => number(layout.three_window_center),
+        ("layout", "focus_to_largest") => flag(layout.focus_to_largest),
         ("layout", "default_column_width") => number(layout.default_column_width),
         ("layout", "preset_column_widths") => numbers(&layout.preset_column_widths),
         ("layout", "center_focused_column") => layout.center_focused_column.clone(),
@@ -120,6 +130,8 @@ fn value(config: &Config, source: &str, field: &Field) -> String {
         ("layout", "reserved_top") => number(layout.reserved_top),
         ("layout", "reserved_bottom") => number(layout.reserved_bottom),
         ("layout", "contain_to_monitor") => flag(layout.contain_to_monitor),
+        ("rail", "enabled") => flag(config.rail.enabled),
+        ("rail", "edge") => config.rail.edge.clone(),
         ("input", "focus_follows_mouse") => flag(input.focus_follows_mouse),
         ("input", "focus_follows_mouse_delay_ms") => input.focus_follows_mouse_delay_ms.to_string(),
         ("input", "mouse_follows_focus") => flag(input.mouse_follows_focus),
@@ -144,10 +156,8 @@ fn shortcut_lines(source: &str) -> String {
         .join("\n")
 }
 
-/// Writes the fields whose text changed from `before` to `after` into `source`, and
-/// returns the new file only when Defi accepts it.
-pub fn apply(source: &str, before: &[String], after: &[String]) -> Result<String, String> {
-    let mut document: DocumentMut = source.parse().map_err(|error| format!("The config file is not valid TOML:\n{error}"))?;
+/// Writes the fields whose text changed from `before` to `after` into `document`.
+pub(crate) fn apply_to_document(document: &mut DocumentMut, before: &[String], after: &[String]) -> Result<(), String> {
     for ((field, old), new) in FIELDS.iter().zip(before).zip(after) {
         if normalize(old) == normalize(new) {
             continue;
@@ -156,10 +166,13 @@ pub fn apply(source: &str, before: &[String], after: &[String]) -> Result<String
         let table = if field.section.is_empty() {
             document.as_table_mut()
         } else {
-            if !document.contains_table(field.section) {
+            if document.get(field.section).is_none() {
                 document[field.section] = Item::Table(Table::new());
             }
-            document[field.section].as_table_mut().ok_or_else(|| format!("[{}] is not a table in the file", field.section))?
+            document
+                .get_mut(field.section)
+                .and_then(Item::as_table_like_mut)
+                .ok_or_else(|| format!("[{}] is not a table in the file", field.section))?
         };
         match item {
             Some(item) => {
@@ -170,6 +183,14 @@ pub fn apply(source: &str, before: &[String], after: &[String]) -> Result<String
             }
         }
     }
+    Ok(())
+}
+
+/// Writes the fields whose text changed from `before` to `after` into `source`, and
+/// returns the new file only when Defi accepts it.
+pub fn apply(source: &str, before: &[String], after: &[String]) -> Result<String, String> {
+    let mut document: DocumentMut = source.parse().map_err(|error| format!("The config file is not valid TOML:\n{error}"))?;
+    apply_to_document(&mut document, before, after)?;
     let text = document.to_string();
     Config::parse(&text)?;
     Ok(text)
@@ -184,20 +205,17 @@ fn item(field: &Field, text: &str) -> Result<Option<Item>, String> {
     let parse_number = |part: &str| -> Result<f64, String> {
         part.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("\"{}\" is not a number", part.trim()))
     };
-    let number_value = |value: f64| -> Value {
-        if value.fract() == 0.0 && value.abs() < 1e15 {
-            Value::from(value as i64)
-        } else {
-            Value::from(value)
-        }
-    };
     Ok(Some(match field.kind {
-        Kind::Toggle => Item::Value(Value::from(text == "true")),
-        Kind::Number => Item::Value(number_value(parse_number(text)?)),
+        Kind::Toggle => Item::Value(Value::from(match text {
+            "true" => true,
+            "false" => false,
+            _ => return Err(format!("\"{text}\" is not true or false")),
+        })),
+        Kind::Number => Item::Value(store::number_value(parse_number(text)?)),
         Kind::Numbers => {
             let mut array = Array::new();
             for part in text.split(',').filter(|p| !p.trim().is_empty()) {
-                array.push(number_value(parse_number(part)?));
+                array.push(store::number_value(parse_number(part)?));
             }
             Item::Value(Value::Array(array))
         }

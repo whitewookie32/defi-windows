@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main, fix/window-floating-and-prompts, refactor/defi-auto-resize]
+  pull_request:
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run self-test
+        run: cargo run --locked -- --self-test /tmp/selftest.json
+
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Windows workspace
+        run: cargo check --workspace --locked

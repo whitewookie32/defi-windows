@@ -122,10 +122,7 @@ pub fn app_id(window: HWND) -> String {
             return String::new();
         }
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        path.rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default()
-            .to_string()
+        crate::classify::executable_name(&path).to_string()
     }
 }
 

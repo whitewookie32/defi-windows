@@ -64,19 +64,31 @@ pub fn is_dialog(class: &str, ex_style: u32) -> bool {
     DIALOG_CLASSES.contains(&class) || ex_style & WS_EX_DLGMODALFRAME != 0
 }
 
+/// Returns the executable file name from a full path or bare executable string.
+pub fn executable_name(app_id: &str) -> &str {
+    app_id.rsplit(['\\', '/']).next().unwrap_or(app_id).trim()
+}
+
+/// Case-insensitively compares two executable names or paths by their file name.
+pub fn same_executable_name(left: &str, right: &str) -> bool {
+    let (left, right) = (executable_name(left), executable_name(right));
+    !left.is_empty() && left.eq_ignore_ascii_case(right)
+}
+
+fn matches_executable_list(app_id: &str, names: &[&str]) -> bool {
+    let executable = executable_name(app_id);
+    !executable.is_empty() && names.iter().any(|name| executable.eq_ignore_ascii_case(name))
+}
+
 /// Security prompts are presented independently of Defi workspaces.
 pub fn is_system_prompt(app_id: &str) -> bool {
-    let executable = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
-    ["consent.exe", "smartscreen.exe", "credentialuibroker.exe"]
-        .iter()
-        .any(|name| executable.eq_ignore_ascii_case(name))
+    matches_executable_list(app_id, &["consent.exe", "smartscreen.exe", "credentialuibroker.exe"])
 }
 
 /// Apps in the default floating list that behave like quick-launch overlays.
 /// Their native frames should be preserved as much as possible when raised.
 pub fn is_quick_launch_overlay(app_id: &str) -> bool {
-    let executable = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
-    ["raycast.exe", "skry.exe", "scry.exe"].iter().any(|name| executable.eq_ignore_ascii_case(name))
+    matches_executable_list(app_id, &["raycast.exe", "skry.exe", "scry.exe"])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -38,6 +38,15 @@ there first.
 | Parked sliver kept on screen | 1 px at the nearest side edge | `parkedFrame`, DefiCore/Parking.swift:15 | CONTEXT.md "Parking" |
 | Parking vertical slack | 60 px | Parking.swift:4 | used in `parkedFrame` overlap probe |
 | Title bar kept above work-area bottom | 32 px | Parking.swift:22 | — |
+| Display Fill | `1`–`100%` (default `100%`); centered strip when not bypassed | **estimated** (Windows-specific) | `FILL_PERCENT_RANGE`, `src/config/mod.rs` |
+| Display Fill bypass | empty workspace or lone single window with `fill_single_window = true` | **estimated** (Windows-specific) | `strip_for_columns`, `src/layout/frames.rs` |
+| Display Fill minimum usable width | `min(full.width, 80 × clamp(column_count, 1, 3))` | **estimated** (Windows-specific) | `centered_strip`, `src/layout/frames.rs` |
+| 2-window auto-split | `0.25`–`0.75` (default `0.50`) for first automatic column; second gets remainder | **estimated** (Windows-specific) | `TWO_WINDOW_SPLIT_RANGE`, `src/config/mod.rs` |
+| 3-window auto-split | center `0.40`–`0.70` (default `0.60`); each side `(1 − center) / 2` | **estimated** (Windows-specific) | `THREE_WINDOW_CENTER_RANGE`, `src/config/mod.rs` |
+| Focus to largest section | `layout.focus_to_largest = true`; when `fill_single_window` is active and a 2- or 3-column shared layout has one strictly largest slot (`max > second + 1 px`), focusing a smaller slot swaps column contents (`windows`, `focused_window`, `window_heights`) into it while keeping slot widths fixed | **estimated** (Windows-specific) | `promote_focused_to_largest`, `src/layout/mod.rs` |
+| Cycle snapshot & hover guard | consecutive `CycleWindows` reuse the starting `desktop_windows` snapshot (when unchanged) to avoid ping-ponging; Windows `focus_follows_mouse` suppresses focus switches after target-layout shifts until the pointer moves `> 2 px` | **estimated** (Windows-specific) | `cycle_windows`, `src/state/commands.rs`; `pointer_focus`, `src/platform/mod.rs` |
+| Window Rail notch | `6 × 96` logical px, reserves `0 px` in layout | **estimated** (Windows-specific) | `src/rail.rs` |
+| Window Rail expanded overlay | `180` logical px wide, `32` px row height, `10` px gap before minimized section | **estimated** (Windows-specific) | `src/rail.rs` |
 
 ## Stacks
 
@@ -117,7 +126,8 @@ From `defaultKeys`, Config.swift:351; `cmd` is the Windows key.
 
 The original decides from macOS Accessibility roles, which Windows does not have.
 
-- Ignored: hidden, cloaked, minimized, child windows, Defi's own, and shell surfaces.
+- Ignored: hidden, cloaked, minimized (before adoption), child windows, Defi's own, and shell surfaces.
+- Minimized managed windows: removed from `ws.columns` and `ws.floating` on minimize (so remaining windows expand and empty ordinary workspaces can stay alive without taking focus), retained in `State` with their workspace, monitor, layer, column index/width, and minimize sequence, and re-inserted at their saved slot on restore.
 - Not tiled unless a rule forces it: tool windows, no-activate windows, captionless
   borderless popups, and windows under 40 px.
 - Floating: owned windows (on their owner's workspace), `#32770` dialogs, modal-frame,

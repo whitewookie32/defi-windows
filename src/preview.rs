@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::geometry::Rect;
-use crate::layout::{column_strip_widths, FocusLayer, WindowId};
+use crate::layout::{FocusLayer, WindowId};
 use crate::state::State;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,6 +241,19 @@ pub fn render(state: &State, frames: &[(WindowId, Rect)]) -> Canvas {
         }
     }
 
+    if let Some(rail) = crate::rail::build_rail(state, mi, false) {
+        let rect = local(rail.frame);
+        canvas.fill(rect, Color(16, 20, 32, 220));
+        let strip_w = (3.0 * scale).max(2.0);
+        let strip_x = match rail.edge {
+            crate::rail::RailEdge::Left => rect.x,
+            crate::rail::RailEdge::Right => rect.right() - strip_w,
+        };
+        let strip_y = rect.y + 8.0 * scale;
+        let strip_h = (rect.height - 16.0 * scale).max(1.0);
+        canvas.fill(Rect::new(strip_x, strip_y, strip_w, strip_h), ACCENTS[2]);
+    }
+
     // Taskbar with the tray icon and its tooltip text.
     let work = local(monitor.info.work_area);
     let taskbar = Rect::new(0.0, work.bottom(), canvas.width as f64, canvas.height as f64 - work.bottom());
@@ -274,7 +287,7 @@ fn draw_hud(canvas: &mut Canvas, state: &State, taskbar: Rect) {
     // Strip map: every column of the active workspace, and the viewport over it.
     let ws = state.active_workspace(mi);
     let space = state.space(mi);
-    let widths = column_strip_widths(&ws.columns, &space);
+    let widths = ws.column_strip_widths(&space);
     let total: f64 = widths.iter().sum::<f64>().max(1.0);
     let map = Rect::new(x + 16.0, top, (HUD_WIDTH - 16.0 - x).max(120.0), 26.0);
     let unit = map.width / (total.max(ws.scroll_offset + 1.0) - ws.scroll_offset.min(0.0));
